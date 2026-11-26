@@ -15,9 +15,26 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import com.auraline.core.ui.R
 import kotlin.math.pow
+
+/**
+ * Fuente propia de AuraLine (Barlow, SIL Open Font License). Grotesca técnica
+ * y estrecha, inspirada en rótulos de instrumentación: sustituye a Roboto.
+ * Los textos numéricos usan cifras tabulares ("tnum") para que dB/Hz no bailen.
+ */
+val AuraFontFamily = FontFamily(
+    Font(R.font.barlow_regular, FontWeight.Normal),
+    Font(R.font.barlow_medium, FontWeight.Medium),
+    Font(R.font.barlow_semibold, FontWeight.SemiBold),
+    Font(R.font.barlow_bold, FontWeight.Bold)
+)
+
+private val TabularFigures = "tnum"
 
 
 private fun Color.calcLuminance(): Float = 0.299f * red + 0.587f * green + 0.114f * blue
@@ -259,33 +276,65 @@ object AuraTheme {
 
 private val AuraTypography = Typography(
     headlineMedium = TextStyle(
+        fontFamily = AuraFontFamily,
         fontSize = 24.sp,
         fontWeight = FontWeight.Bold,
-        letterSpacing = (-0.5).sp
+        letterSpacing = (-0.5).sp,
+        fontFeatureSettings = TabularFigures
     ),
     titleLarge = TextStyle(
+        fontFamily = AuraFontFamily,
         fontSize = 19.sp,
         fontWeight = FontWeight.SemiBold,
-        letterSpacing = (-0.3).sp
+        letterSpacing = (-0.3).sp,
+        fontFeatureSettings = TabularFigures
     ),
     titleMedium = TextStyle(
+        fontFamily = AuraFontFamily,
         fontSize = 15.sp,
         fontWeight = FontWeight.SemiBold,
-        letterSpacing = (-0.1).sp
+        letterSpacing = (-0.1).sp,
+        fontFeatureSettings = TabularFigures
+    ),
+    bodyLarge = TextStyle(
+        fontFamily = AuraFontFamily,
+        fontSize = 16.sp,
+        fontWeight = FontWeight.Normal,
+        letterSpacing = (-0.1).sp,
+        fontFeatureSettings = TabularFigures
     ),
     bodyMedium = TextStyle(
+        fontFamily = AuraFontFamily,
         fontSize = 14.sp,
         fontWeight = FontWeight.Normal,
-        letterSpacing = (-0.1).sp
+        letterSpacing = (-0.1).sp,
+        fontFeatureSettings = TabularFigures
     ),
     bodySmall = TextStyle(
+        fontFamily = AuraFontFamily,
         fontSize = 12.sp,
-        fontWeight = FontWeight.Normal
+        fontWeight = FontWeight.Normal,
+        fontFeatureSettings = TabularFigures
+    ),
+    labelLarge = TextStyle(
+        fontFamily = AuraFontFamily,
+        fontSize = 14.sp,
+        fontWeight = FontWeight.Medium,
+        fontFeatureSettings = TabularFigures
+    ),
+    labelMedium = TextStyle(
+        fontFamily = AuraFontFamily,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Medium,
+        letterSpacing = 0.4.sp,
+        fontFeatureSettings = TabularFigures
     ),
     labelSmall = TextStyle(
+        fontFamily = AuraFontFamily,
         fontSize = 11.sp,
         fontWeight = FontWeight.SemiBold,
-        letterSpacing = 1.0.sp
+        letterSpacing = 1.0.sp,
+        fontFeatureSettings = TabularFigures
     )
 )
 

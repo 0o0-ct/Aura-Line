@@ -4,4 +4,56 @@
     <string name="notification_channel_description">Estado del procesado de audio de AuraLine</string>
     <string name="notification_active">Procesando la salida de audio</string>
     <string name="notification_stop">Apagar motor</string>
+
+    <!-- Ecualizador: estado del motor (primer nivel) -->
+    <string name="eq_engine_title">Estado del motor</string>
+    <string name="eq_engine_live">EN VIVO</string>
+    <string name="eq_engine_idle">INACTIVA</string>
+    <string name="eq_engine_off_hint">Inactiva: activa el motor para procesar la salida</string>
+    <string name="eq_engine_route">Ruta: %1$s</string>
+    <string name="eq_engine_output">Salida: %1$s</string>
+    <string name="eq_engine_format">%1$d Hz · %2$d canales · %3$d sesiones</string>
+    <string name="eq_engine_stages_count">%1$d de %2$d etapas activas</string>
+    <string name="eq_engine_show_stages">Ver etapas del procesado</string>
+    <string name="eq_engine_hide_stages">Ocultar etapas</string>
+    <string name="eq_bypass_active">Bypass activo</string>
+    <string name="eq_bypass">Bypass</string>
+
+    <!-- Ecualizador: cadena de procesado (preamp + protección) -->
+    <string name="eq_chain_title">Cadena de procesado</string>
+    <string name="eq_chain_subtitle">Preamp → Ecualizador → Filtros → Protección</string>
+    <string name="eq_preamp_section">Preamplificación de entrada</string>
+    <string name="eq_preamp_note">AutoPreamp activo: protege automáticamente contra recortes digitales y clipping.</string>
+    <string name="eq_ab_note">Comparación A/B activa: escuchando la señal plana sin curvas.</string>
+    <string name="eq_auto_headroom">Protección de nivel (Auto-Headroom)</string>
+    <string name="eq_auto_headroom_desc">Atenúa preventivamente la ganancia para evitar clipping digital cuando realzas frecuencias</string>
+    <string name="eq_limiter">Limitador True-Peak</string>
+    <string name="eq_limiter_desc">Protección estricta contra sobrecargas inter-sample y distorsión en transitorios</string>
+    <string name="eq_ceiling">Techo de seguridad (Ceiling)</string>
+    <string name="eq_gate">Puerta de ruido (Noise Gate)</string>
+    <string name="eq_gate_desc">Atenúa suavemente el siseo y ruido digital de fondo en momentos de silencio</string>
+    <string name="eq_gate_threshold">Umbral de puerta</string>
+    <string name="eq_value_db">%1$d dB</string>
+    <string name="eq_protection_title">Protección y limitador</string>
+
+    <!-- Ajustes: comprobación y diagnóstico -->
+    <string name="set_check_title">Comprobación del motor</string>
+    <string name="set_check_intro">Mide con el micrófono si el ecualizador modifica realmente el sonido: emite dos tonos simultáneos (grave y agudo) y comprueba si la banda aguda se vuelve más dominante.</string>
+    <string name="set_check_requirements">Requisitos: salida por altavoz (no auriculares ni Bluetooth), volumen al 50 % o más, teléfono apoyado y silencio durante la medición (≈1,5 s).</string>
+    <string name="set_check_measuring">Midiendo…</string>
+    <string name="set_check_button">Comprobar el motor</string>
+    <string name="set_check_auto">Comprobar al encender el motor</string>
+    <string name="set_check_auto_desc">Opcional: verifica el motor automáticamente cada vez que lo activas</string>
+    <string name="set_check_no_permission">Sin permiso de micrófono no se puede medir. Puedes activarlo en los ajustes del sistema.</string>
+    <string name="set_verified">VERIFICADO</string>
+    <string name="set_no_change">SIN CAMBIO</string>
+    <string name="set_result_delta">Δ %1$.1f dB</string>
+    <string name="set_result_reference">Referencia %1$.1f dBFS · procesado %2$.1f dBFS</string>
+    <string name="set_diag_title">Diagnóstico del Sistema</string>
+    <string name="set_diag_desc">Estado del motor DSP, sesiones activas, generador de tonos y informe técnico.</string>
+    <string name="set_diag_open">Abrir pantalla de diagnóstico</string>
+
+    <!-- Tono -->
+    <string name="tone_parametric_title">Tono paramétrico</string>
+    <string name="tone_presets_title">Presets tonales</string>
 </resources>

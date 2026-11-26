@@ -578,6 +578,25 @@ export class AudioRepository {
     this.notify();
   }
 
+  /**
+   * Actualiza un módulo de la cadena y mantiene coherente el procesado maestro:
+   * mientras el motor esté activo, el master (`effectsEnabled`) queda encendido
+   * con el primer módulo activado y se apaga al desactivar el último.
+   */
+  public setModule(key: keyof ModuleState, enabled: boolean): void {
+    const modules = {
+      ...this.state.modules,
+      [key]: enabled,
+    } as ModuleState;
+    const anyModuleEnabled = Object.values(modules).some(Boolean);
+    this.state = {
+      ...this.state,
+      modules,
+      effectsEnabled: this.state.motorEnabled && anyModuleEnabled,
+    };
+    this.notify();
+  }
+
   public applyUsageProfile(key: string): void {
     const profile = usageProfileByKey(key);
     this.settings = { ...this.settings, usageProfile: key, gainRangeDb: profile.gainRangeDb };

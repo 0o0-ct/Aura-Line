@@ -235,7 +235,7 @@ export default function HomePage() {
 
       {/* Floating Toast Notification */}
       {toastMessage && (
-        <div className="fixed top-6 inset-x-0 mx-auto w-fit z-50 px-4 py-2 rounded-full bg-[#161F2E]/95 border border-white/20 text-xs font-semibold text-white shadow-2xl backdrop-blur-md animate-fade-in flex items-center gap-2">
+        <div className="fixed top-6 inset-x-0 mx-auto w-fit z-50 px-4 py-2 rounded-full bg-gradient-to-b from-[#182236]/95 to-[#101827]/95 border border-white/20 text-xs font-semibold text-white shadow-2xl backdrop-blur-md animate-fade-in flex items-center gap-2">
           <span
             className="w-2 h-2 rounded-full"
             style={{ backgroundColor: activePalette.accent }}

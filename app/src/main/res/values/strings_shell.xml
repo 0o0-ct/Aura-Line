@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Pestañas del shell (dock flotante / riel lateral y título de cabecera) -->
+    <string name="hdr_tab_equalizer">Ecualizador</string>
+    <string name="hdr_tab_tone">Tono</string>
+    <string name="hdr_tab_settings">Ajustes</string>
+
+    <!-- Snackbar al alternar el motor de audio -->
+    <string name="hdr_motor_on">Motor de audio encendido</string>
+    <string name="hdr_motor_off">Motor de audio apagado</string>
+
+    <!-- Píldora de estado en la cabecera -->
+    <string name="hdr_motor_active">Motor activo</string>
+    <string name="hdr_motor_inactive">Motor apagado</string>
+
+    <!-- Línea de estado del motor en la cabecera -->
+    <string name="hdr_engine_hz">%1$d Hz</string>
+    <string name="hdr_engine_channels">%1$d canales</string>
+</resources>

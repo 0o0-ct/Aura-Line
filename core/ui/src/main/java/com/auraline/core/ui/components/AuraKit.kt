@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -42,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.auraline.core.ui.R
 import com.auraline.core.ui.theme.AuraTheme
 import kotlin.math.abs
 
@@ -114,6 +116,14 @@ fun AuraChip(
     val selected = state == AuraChipState.Selected || state == AuraChipState.Preview
     val enabled = state != AuraChipState.Disabled
     val shape = RoundedCornerShape(999.dp)
+    val stateLabel = stringResource(
+        when (state) {
+            AuraChipState.Selected -> R.string.aura_selected
+            AuraChipState.Preview -> R.string.aura_preview
+            AuraChipState.Disabled -> R.string.aura_unavailable
+            AuraChipState.Default -> R.string.aura_not_selected
+        }
+    )
     val container = if (selected) {
         colors.accent.copy(alpha = if (state == AuraChipState.Preview) 0.16f else 0.24f)
     } else {
@@ -136,12 +146,7 @@ fun AuraChip(
             })
             .semantics {
                 role = Role.Button
-                stateDescription = when (state) {
-                    AuraChipState.Selected -> "Seleccionado"
-                    AuraChipState.Preview -> "Previsualización"
-                    AuraChipState.Disabled -> "No disponible"
-                    AuraChipState.Default -> "No seleccionado"
-                }
+                stateDescription = stateLabel
             }
             .padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center

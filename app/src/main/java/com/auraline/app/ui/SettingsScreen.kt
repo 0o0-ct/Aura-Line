@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,12 +32,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Bluetooth
-import androidx.compose.material.icons.rounded.Headphones
-import androidx.compose.material.icons.rounded.PhoneAndroid
-import androidx.compose.material.icons.rounded.Speaker
-import androidx.compose.material.icons.rounded.SurroundSound
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -55,14 +48,14 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.auraline.app.R
 import com.auraline.app.domain.AuraLineViewModel
-import com.auraline.core.domain.UsageProfiles
 import com.auraline.core.ui.components.AuraCard
-import com.auraline.core.ui.components.AuraDepth
 import com.auraline.core.ui.components.AuraSliderRow
 import com.auraline.core.ui.components.AuraSwitch
 import com.auraline.core.ui.components.SelectableChip
@@ -71,7 +64,6 @@ import com.auraline.core.ui.components.StatusPill
 import com.auraline.core.ui.components.hapticFeedback
 import com.auraline.core.ui.components.neumorphicConvex
 import com.auraline.core.ui.components.neumorphicConcave
-import com.auraline.core.ui.components.AuraSurface
 import com.auraline.core.ui.theme.AuraPalettes
 import com.auraline.core.ui.theme.AuraTheme
 
@@ -98,7 +90,6 @@ fun SettingsScreen(
         }
     }
     val settings by viewModel.settings.collectAsState()
-    val eqState by viewModel.state.collectAsState()
     val engine by viewModel.engine.collectAsState()
     val checking by viewModel.checking.collectAsState()
     val checkResult by viewModel.checkResult.collectAsState()
@@ -128,49 +119,8 @@ fun SettingsScreen(
             .padding(top = 148.dp, bottom = 140.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        // Perfil de uso: ajusta rango, protección, efectos y curva base de golpe
-        AuraSurface(
-            modifier = Modifier.fillMaxWidth(),
-            depth = AuraDepth.Raised
-        ) {
-            SectionTitle(
-                text = "Perfil de uso",
-                trailing = UsageProfiles.firstOrNull { it.key == settings.usageProfile }?.name ?: "sin elegir"
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                UsageProfiles.forEach { profile ->
-                    val icon = when (profile.key) {
-                        "mobile" -> Icons.Rounded.PhoneAndroid
-                        "wired" -> Icons.Rounded.Headphones
-                        "bluetooth" -> Icons.Rounded.Bluetooth
-                        "external" -> Icons.Rounded.Speaker
-                        "surround" -> Icons.Rounded.SurroundSound
-                        else -> Icons.Rounded.Tune
-                    }
-                    SelectableChip(
-                        text = "",
-                        selected = settings.usageProfile == profile.key,
-                        icon = icon,
-                        onClick = { viewModel.applyUsageProfile(profile.key) }
-                    )
-                }
-            }
-            UsageProfiles.firstOrNull { it.key == settings.usageProfile }?.let { profile ->
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = profile.description,
-                    color = colors.textSecondary,
-                    fontSize = 11.sp
-                )
-            }
-        }
+        // APARIENCIA: solo preferencias de presentación en esta pestaña.
+        // (El perfil de uso vive en Tono y los módulos de audio en Ecualizador.)
 
         // Paleta curada con acceso opcional a las 30 variantes existentes.
         AuraCard(modifier = Modifier.fillMaxWidth()) {
@@ -187,21 +137,21 @@ fun SettingsScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "IDENTIDAD VISUAL",
+                    text = stringResource(R.string.st_visual_identity),
                     color = colors.textSecondary.copy(alpha = 0.85f),
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 1.2.sp
                 )
                 SelectableChip(
-                    text = if (showAllPalettes) "Selección curada" else "Explorar 30 paletas",
+                    text = if (showAllPalettes) stringResource(R.string.st_palette_curated) else stringResource(R.string.st_palette_explore),
                     selected = showAllPalettes,
                     onClick = { showAllPalettes = !showAllPalettes }
                 )
             }
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "Elige una atmósfera para toda la experiencia. Puedes previsualizarla antes de aplicarla.",
+                text = stringResource(R.string.st_palette_desc),
                 color = colors.textSecondary,
                 fontSize = 12.sp
             )
@@ -231,90 +181,55 @@ fun SettingsScreen(
 
         // Resolución de bandas
         AuraCard(modifier = Modifier.fillMaxWidth()) {
-            SectionTitle(text = "Ecualizador", trailing = "${settings.numBands} bandas")
+            SectionTitle(text = stringResource(R.string.st_eq_title), trailing = stringResource(R.string.st_bands_count, settings.numBands))
             Spacer(modifier = Modifier.height(6.dp))
             AuraSliderRow(
-                label = "Resolución de bandas",
-                valueText = "${settings.numBands} bandas",
+                label = stringResource(R.string.st_band_resolution),
+                valueText = stringResource(R.string.st_bands_count, settings.numBands),
                 value = settings.numBands.toFloat(),
                 valueRange = 20f..25f,
                 onValueChange = { viewModel.setNumBands(it.toInt()) }
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "Más bandas dan más control; el rango audible va de 20 Hz a 20 kHz.",
+                text = stringResource(R.string.st_bands_hint),
                 color = colors.textSecondary,
                 fontSize = 11.sp
             )
         }
 
-        // Protección Acústica y Limitador True-Peak
-        AuraCard(modifier = Modifier.fillMaxWidth()) {
-            SectionTitle(text = "Protección Acústica y Limitador")
-            Spacer(modifier = Modifier.height(4.dp))
-            SettingSwitch(
-                title = "Protección de nivel (Auto-Headroom)",
-                subtitle = "Atenúa preventivamente la ganancia para evitar clipping digital cuando realzas frecuencias",
-                checked = eqState.autoPreamp,
-                onCheckedChange = { viewModel.setAutoPreamp(it) }
-            )
-            SettingSwitch(
-                title = "Limitador True-Peak",
-                subtitle = "Protección estricta contra sobrecargas inter-sample y distorsión en transitorios",
-                checked = eqState.modules.limiter,
-                onCheckedChange = { viewModel.setModules(eqState.modules.copy(limiter = it)) }
-            )
-            if (eqState.modules.limiter) {
-                Spacer(modifier = Modifier.height(8.dp))
-                AuraSliderRow(
-                    label = "Techo de seguridad (Ceiling)",
-                    valueText = "%.1f dBFS".format(eqState.compressor.limiterCeiling),
-                    value = eqState.compressor.limiterCeiling,
-                    valueRange = -12f..-0.1f,
-                    onValueChange = { viewModel.setCompressor(eqState.compressor.copy(limiterCeiling = it)) }
-                )
-            }
-            SettingSwitch(
-                title = "Puerta de ruido (Noise Gate)",
-                subtitle = "Atenúa suavemente el siseo y ruido digital de fondo en momentos de silencio",
-                checked = eqState.modules.gate,
-                onCheckedChange = { viewModel.setModules(eqState.modules.copy(gate = it)) }
-            )
-        }
-
         // Comportamiento del sistema
         AuraCard(modifier = Modifier.fillMaxWidth()) {
-            SectionTitle(text = "Comportamiento")
+            SectionTitle(text = stringResource(R.string.st_behavior_title))
             Spacer(modifier = Modifier.height(4.dp))
             SettingSwitch(
-                title = "Perfiles por salida",
-                subtitle = "Recuerda la curva para altavoz, cable o Bluetooth",
+                title = stringResource(R.string.st_profiles_title),
+                subtitle = stringResource(R.string.st_profiles_desc),
                 checked = settings.profilesByOutput,
                 onCheckedChange = { viewModel.setProfilesByOutput(it) }
             )
             SettingSwitch(
-                title = "Respuesta háptica",
-                subtitle = "Vibración al mover faders y cambiar interruptores",
+                title = stringResource(R.string.st_haptic_title),
+                subtitle = stringResource(R.string.st_haptic_desc),
                 checked = settings.hapticFeedback,
                 onCheckedChange = { viewModel.setHapticFeedback(it) }
             )
             SettingSwitch(
-                title = "Iniciar al encender",
-                subtitle = "Activa el ecualizador automáticamente tras reiniciar el teléfono",
+                title = stringResource(R.string.st_autostart_title),
+                subtitle = stringResource(R.string.st_autostart_desc),
                 checked = settings.autoStart,
                 onCheckedChange = { viewModel.setAutoStart(it) }
             )
             SettingSwitch(
-                title = "Modo captura (experimental)",
-                subtitle = "Captura el audio de otras apps y lo procesa con el motor nativo. Requiere permiso de proyección de medios. El modo clásico sigue activo hasta que el motor de captura esté listo.",
+                title = stringResource(R.string.st_capture_title),
+                subtitle = stringResource(R.string.st_capture_desc),
                 checked = settings.captureMode,
                 onCheckedChange = { viewModel.setCaptureMode(it) }
             )
             if (settings.captureMode) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "Modo captura experimental desactivado por seguridad: Android no permite silenciar la salida original, por lo que la captura duplica el audio. " +
-                        "El modo clásico (DynamicsProcessing) sigue siendo el motor activo. El código de captura queda disponible para futuras pruebas en dispositivos con root.",
+                    text = stringResource(R.string.st_capture_warning),
                     color = colors.warning,
                     fontSize = 11.sp
                 )
@@ -323,9 +238,9 @@ fun SettingsScreen(
 
         // Protección de batería
         AuraCard(modifier = Modifier.fillMaxWidth()) {
-            SectionTitle(text = "Segundo plano")
+            SectionTitle(text = stringResource(R.string.st_background_title))
             Text(
-                text = "One UI y otros sistemas cierran servicios de audio en reposo. Para mantener AuraLine activo mientras la pantalla está apagada, exímelo de la optimización de batería.",
+                text = stringResource(R.string.st_background_desc),
                 color = colors.textSecondary,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(vertical = 8.dp)
@@ -336,7 +251,7 @@ fun SettingsScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 StatusPill(
-                    text = if (batteryExempt) "Batería protegida" else "Sin protección",
+                    text = if (batteryExempt) stringResource(R.string.st_battery_protected) else stringResource(R.string.st_battery_unprotected),
                     color = if (batteryExempt) colors.positive else colors.warning
                 )
                 if (!batteryExempt) {
@@ -357,27 +272,43 @@ fun SettingsScreen(
                             }
                         }
                     }) {
-                        Text("Configurar", color = colors.accent)
+                        Text(stringResource(R.string.st_configure), color = colors.accent)
                     }
                 }
             }
         }
 
-        // Comprobación acústica
+        // Comprobación acústica: parámetros reales del motor, no párrafos descriptivos
         AuraCard(modifier = Modifier.fillMaxWidth()) {
-            SectionTitle(text = "Comprobación del motor", trailing = "prueba acústica")
+            SectionTitle(
+                text = stringResource(R.string.set_check_title),
+                trailing = engine.route.label
+            )
+            Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Mide con el micrófono si el ecualizador modifica realmente el sonido del altavoz. " +
-                    "Emite dos tonos simultáneos (grave y agudo) y comprueba si al subir la banda del tono agudo " +
-                    "este se vuelve más dominante respecto al grave.",
+                text = stringResource(R.string.eq_engine_route, engine.route.label),
+                color = colors.textPrimary,
+                fontSize = 13.sp
+            )
+            Text(
+                text = stringResource(
+                    R.string.eq_engine_format,
+                    engine.sampleRateHz,
+                    engine.channels,
+                    engine.sessions.size
+                ),
+                color = colors.textSecondary,
+                fontSize = 12.sp
+            )
+            Text(
+                text = stringResource(R.string.set_check_intro),
                 color = colors.textSecondary,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(vertical = 8.dp)
             )
 
             Text(
-                text = "Requisitos: salida por altavoz del teléfono (no auriculares ni Bluetooth), " +
-                    "volumen al 50% o más, teléfono apoyado y silencio durante la medición (≈1,5 s).",
+                text = stringResource(R.string.set_check_requirements),
                 color = colors.textSecondary,
                 fontSize = 11.sp,
                 modifier = Modifier.padding(bottom = 10.dp)
@@ -408,7 +339,7 @@ fun SettingsScreen(
                 modifier = Modifier.height(44.dp)
             ) {
                 Text(
-                    text = if (checking) "Midiendo…" else "Comprobar el motor",
+                    text = stringResource(if (checking) R.string.set_check_measuring else R.string.set_check_button),
                     fontWeight = FontWeight.Bold,
                     fontSize = 13.sp
                 )
@@ -421,9 +352,13 @@ fun SettingsScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(text = "Comprobar al encender el motor", color = colors.textPrimary, fontSize = 14.sp)
                     Text(
-                        text = "Opcional: verifica el motor automáticamente cada vez que lo activas",
+                        text = stringResource(R.string.set_check_auto),
+                        color = colors.textPrimary,
+                        fontSize = 14.sp
+                    )
+                    Text(
+                        text = stringResource(R.string.set_check_auto_desc),
                         color = colors.textSecondary,
                         fontSize = 11.sp
                     )
@@ -436,7 +371,7 @@ fun SettingsScreen(
 
             if (permissionDenied) {
                 Text(
-                    text = "Sin permiso de micrófono no se puede medir. Puedes activarlo en los ajustes del sistema.",
+                    text = stringResource(R.string.set_check_no_permission),
                     color = colors.warning,
                     fontSize = 11.sp,
                     modifier = Modifier.padding(top = 8.dp)
@@ -447,12 +382,12 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(12.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     StatusPill(
-                        text = if (result.passed) "VERIFICADO" else "SIN CAMBIO",
+                        text = stringResource(if (result.passed) R.string.set_verified else R.string.set_no_change),
                         color = if (result.passed) colors.positive else colors.warning
                     )
                     Spacer(modifier = Modifier.size(8.dp))
                     Text(
-                        text = "Δ ${"%.1f".format(result.deltaDb)} dB",
+                        text = stringResource(R.string.set_result_delta, result.deltaDb),
                         color = colors.textPrimary,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
@@ -465,7 +400,11 @@ fun SettingsScreen(
                     modifier = Modifier.padding(top = 6.dp)
                 )
                 Text(
-                    text = "Referencia %.1f dBFS · procesado %.1f dBFS".format(result.referenceDb, result.processedDb),
+                    text = stringResource(
+                        R.string.set_result_reference,
+                        result.referenceDb,
+                        result.processedDb
+                    ),
                     color = colors.textSecondary,
                     fontSize = 11.sp
                 )
@@ -474,10 +413,19 @@ fun SettingsScreen(
 
         // Diagnóstico e Informe del Sistema
         AuraCard(modifier = Modifier.fillMaxWidth()) {
-            SectionTitle(text = "Diagnóstico del Sistema")
+            SectionTitle(text = stringResource(R.string.set_diag_title))
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Verifica el estado del motor DSP, sesiones activas, generador de tonos sintéticos (60Hz, 1kHz, 8kHz, Ruido) e informe técnico.",
+                text = stringResource(
+                    R.string.eq_engine_stages_count,
+                    engine.activeStages,
+                    engine.stages.size
+                ),
+                color = colors.textPrimary,
+                fontSize = 13.sp
+            )
+            Text(
+                text = stringResource(R.string.set_diag_desc),
                 color = colors.textSecondary,
                 fontSize = 11.sp
             )
@@ -491,7 +439,7 @@ fun SettingsScreen(
                     .height(42.dp)
             ) {
                 Text(
-                    text = "Abrir Pantalla de Diagnóstico",
+                    text = stringResource(R.string.set_diag_open),
                     color = colors.onAccent,
                     fontWeight = FontWeight.Bold,
                     fontSize = 12.sp
@@ -500,7 +448,11 @@ fun SettingsScreen(
         }
 
         Text(
-            text = "AuraLine 4.1.0 · ${engine.sampleRateHz} Hz · ${if (engine.globalScope) "procesado global" else "sin cadena activa"}",
+            text = stringResource(
+                R.string.st_version_status,
+                engine.sampleRateHz,
+                stringResource(if (engine.globalScope) R.string.st_global else R.string.st_no_chain)
+            ),
             color = colors.textSecondary,
             fontSize = 11.sp,
             modifier = Modifier.padding(top = 4.dp)
@@ -523,7 +475,7 @@ fun SettingsScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
-                        text = "Así se verán el fondo, las tarjetas y los controles de AuraLine.",
+                        text = stringResource(R.string.st_palette_preview_desc),
                         color = colors.textSecondary,
                         fontSize = 13.sp
                     )
@@ -555,12 +507,12 @@ fun SettingsScreen(
                         contentColor = com.auraline.core.ui.theme.readableOn(palette.accent)
                     )
                 ) {
-                    Text("Aplicar", fontWeight = FontWeight.Bold)
+                    Text(stringResource(R.string.st_apply), fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { previewPalette = null }) {
-                    Text("Cancelar", color = colors.accent)
+                    Text(stringResource(R.string.st_cancel), color = colors.accent)
                 }
             }
         )
@@ -568,7 +520,7 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SettingSwitch(
+fun SettingSwitch(
     title: String,
     subtitle: String,
     checked: Boolean,

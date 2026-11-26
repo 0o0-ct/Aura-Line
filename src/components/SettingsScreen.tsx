@@ -53,7 +53,7 @@ export function SettingsScreen({
           text="Perfil de uso"
           trailing={activeProfile?.name || "sin elegir"}
         />
-        <div className="flex items-center gap-2 overflow-x-auto pb-1 mt-2 mb-2 scrollbar-none">
+        <div className="flex items-center gap-2 overflow-x-auto pb-1 mt-2 mb-2 min-w-max scrollbar-none">
           {UsageProfiles.map((profile) => (
             <SelectableChip
               key={profile.key}
@@ -72,7 +72,7 @@ export function SettingsScreen({
       {/* 30 Monochrome Palettes Selector Card */}
       <AuraCard>
         <SectionTitle text="Paleta" trailing={activePalette.label} />
-        <div className="flex items-center gap-3 overflow-x-auto py-2 px-1 scrollbar-none">
+        <div className="flex items-center gap-3 overflow-x-auto py-2 px-1 min-w-max scrollbar-none">
           {AuraPalettes.map((pal) => {
             const isSelected = settings.theme.paletteKey === pal.key;
             return (

@@ -1,0 +1,42 @@
+<resources>
+    <!-- Ajustes: identidad visual -->
+    <string name="st_visual_identity">IDENTIDAD VISUAL</string>
+    <string name="st_palette_curated">Selección curada</string>
+    <string name="st_palette_explore">Explorar 30 paletas</string>
+    <string name="st_palette_desc">Elige una atmósfera para toda la experiencia. Puedes previsualizarla antes de aplicarla.</string>
+
+    <!-- Ajustes: resolución de bandas -->
+    <string name="st_eq_title">Ecualizador</string>
+    <string name="st_bands_count">%1$d bandas</string>
+    <string name="st_band_resolution">Resolución de bandas</string>
+    <string name="st_bands_hint">Más bandas dan más control; el rango audible va de 20 Hz a 20 kHz.</string>
+
+    <!-- Ajustes: comportamiento -->
+    <string name="st_behavior_title">Comportamiento</string>
+    <string name="st_profiles_title">Perfiles por salida</string>
+    <string name="st_profiles_desc">Recuerda la curva para altavoz, cable o Bluetooth</string>
+    <string name="st_haptic_title">Respuesta háptica</string>
+    <string name="st_haptic_desc">Vibración al mover faders y cambiar interruptores</string>
+    <string name="st_autostart_title">Iniciar al encender</string>
+    <string name="st_autostart_desc">Activa el ecualizador automáticamente tras reiniciar el teléfono</string>
+    <string name="st_capture_title">Modo captura (experimental)</string>
+    <string name="st_capture_desc">Captura el audio de otras apps y lo procesa con el motor nativo. Requiere permiso de proyección de medios. El modo clásico sigue activo hasta que el motor de captura esté listo.</string>
+    <string name="st_capture_warning">Modo captura experimental desactivado por seguridad: Android no permite silenciar la salida original, por lo que la captura duplica el audio. El modo clásico (DynamicsProcessing) sigue siendo el motor activo. El código de captura queda disponible para futuras pruebas en dispositivos con root.</string>
+
+    <!-- Ajustes: segundo plano -->
+    <string name="st_background_title">Segundo plano</string>
+    <string name="st_background_desc">One UI y otros sistemas cierran servicios de audio en reposo. Para mantener AuraLine activo mientras la pantalla está apagada, exímelo de la optimización de batería.</string>
+    <string name="st_battery_protected">Batería protegida</string>
+    <string name="st_battery_unprotected">Sin protección</string>
+    <string name="st_configure">Configurar</string>
+
+    <!-- Ajustes: versión y estado -->
+    <string name="st_version_status">AuraLine 4.1.0 · %1$d Hz · %2$s</string>
+    <string name="st_global">procesado global</string>
+    <string name="st_no_chain">sin cadena activa</string>
+
+    <!-- Ajustes: vista previa de paleta -->
+    <string name="st_palette_preview_desc">Así se verán el fondo, las tarjetas y los controles de AuraLine.</string>
+    <string name="st_apply">Aplicar</string>
+    <string name="st_cancel">Cancelar</string>
+</resources>

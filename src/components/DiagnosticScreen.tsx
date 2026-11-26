@@ -69,7 +69,7 @@ export function DiagnosticScreen({
   ];
 
   return (
-    <div className="flex flex-col gap-4 pb-12">
+    <div className="flex flex-col gap-4 pb-28">
       {/* Estado General del Motor */}
       <AuraCard>
         <div className="flex items-center justify-between gap-3">
@@ -102,7 +102,7 @@ export function DiagnosticScreen({
           Genera señales de prueba puras para verificar de inmediato el comportamiento audible del ecualizador sin depender de reproductores externos.
         </p>
 
-        <div className="flex items-center gap-2 overflow-x-auto pb-1 mb-3">
+        <div className="flex items-center gap-2 overflow-x-auto pb-1 mb-3 min-w-max">
           {[
             { id: "off", label: "Desactivado" },
             { id: "noise", label: "Ruido Rosa" },

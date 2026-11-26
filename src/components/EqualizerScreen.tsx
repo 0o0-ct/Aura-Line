@@ -189,7 +189,7 @@ export function EqualizerScreen({
       {/* Presets Carousel */}
       <AuraCard>
         <SectionTitle text="Preajustes" trailing="según tablas de ecualización" />
-        <div className="flex items-center gap-2 overflow-x-auto pb-1 mt-2 scrollbar-none">
+        <div className="flex items-center gap-2 overflow-x-auto pb-1 mt-2 min-w-max scrollbar-none">
           {FactoryPresets.map((preset) => (
             <SelectableChip
               key={preset.name}
@@ -227,7 +227,7 @@ export function EqualizerScreen({
             <span className="text-[11px] text-[#8E9BAE] uppercase tracking-wider font-semibold block mb-2">
               Mis Preajustes
             </span>
-            <div className="flex items-center gap-2 overflow-x-auto pb-1">
+            <div className="flex items-center gap-2 overflow-x-auto pb-1 min-w-max">
               {customPresets.map((name) => (
                 <div key={name} className="flex items-center gap-1">
                   <SelectableChip

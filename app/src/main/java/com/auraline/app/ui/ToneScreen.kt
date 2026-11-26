@@ -45,8 +45,10 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.auraline.app.R
 import com.auraline.app.domain.AuraLineViewModel
 import com.auraline.core.domain.ToneParametricBand
 import com.auraline.core.domain.UsageProfiles
@@ -90,8 +92,8 @@ fun ToneScreen(viewModel: AuraLineViewModel) {
         // 1. Selector directo de perfil de uso
         AuraCard(modifier = Modifier.fillMaxWidth()) {
             SectionTitle(
-                text = "Perfil de salida acústica",
-                trailing = activeProfile?.name ?: "Sin elegir"
+                text = stringResource(R.string.tn_output_profile_title),
+                trailing = activeProfile?.name ?: stringResource(R.string.tn_no_profile)
             )
             Spacer(modifier = Modifier.height(6.dp))
             Row(
@@ -120,7 +122,13 @@ fun ToneScreen(viewModel: AuraLineViewModel) {
             activeProfile?.let { profile ->
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "${profile.description} · Corte ${profile.subCutoffHz.toInt()} Hz · Cruces ${profile.bassFrequencyHz.toInt()} Hz / ${kilo(profile.trebleFrequencyHz)}",
+                    text = stringResource(
+                        R.string.tn_profile_info,
+                        profile.description,
+                        profile.subCutoffHz.toInt(),
+                        profile.bassFrequencyHz.toInt(),
+                        kilo(profile.trebleFrequencyHz)
+                    ),
                     color = colors.textSecondary,
                     fontSize = 11.sp
                 )
@@ -133,8 +141,8 @@ fun ToneScreen(viewModel: AuraLineViewModel) {
             depth = AuraDepth.Raised
         ) {
             SectionTitle(
-                text = "Ecualización Paramétrica & Tono",
-                trailing = "${tone.bands.count { it.enabled }} bandas activas"
+                text = stringResource(R.string.tone_parametric_title),
+                trailing = stringResource(R.string.tn_active_bands, tone.bands.count { it.enabled })
             )
             Spacer(modifier = Modifier.height(10.dp))
 
@@ -177,7 +185,7 @@ fun ToneScreen(viewModel: AuraLineViewModel) {
             ) {
                 Column {
                     SectionTitle(
-                        text = "Banda: ${selectedBand.name}",
+                        text = stringResource(R.string.tn_band_label, selectedBand.name),
                         trailing = String.format(Locale.US, "%.1f Hz", selectedBand.frequencyHz)
                     )
                     Spacer(modifier = Modifier.height(2.dp))
@@ -198,7 +206,7 @@ fun ToneScreen(viewModel: AuraLineViewModel) {
             Spacer(modifier = Modifier.height(12.dp))
 
             AuraSliderRow(
-                label = "Ganancia (${selectedBand.name})",
+                label = stringResource(R.string.tn_gain_label, selectedBand.name),
                 valueText = db(selectedBand.gainDb),
                 value = selectedBand.gainDb,
                 valueRange = -boostMax..boostMax,
@@ -220,8 +228,8 @@ fun ToneScreen(viewModel: AuraLineViewModel) {
             val currentFreqFraction = ((log10(selectedBand.frequencyHz.coerceIn(minF, maxF) / minF) / freqSpan) * 100f).coerceIn(0f, 100f)
 
             AuraSliderRow(
-                label = "Frecuencia central",
-                valueText = if (selectedBand.frequencyHz >= 1000f) kilo(selectedBand.frequencyHz) else "${selectedBand.frequencyHz.toInt()} Hz",
+                label = stringResource(R.string.tn_freq_label),
+                valueText = if (selectedBand.frequencyHz >= 1000f) kilo(selectedBand.frequencyHz) else stringResource(R.string.tn_hz, selectedBand.frequencyHz.toInt()),
                 value = currentFreqFraction,
                 valueRange = 0f..100f,
                 onValueChange = { newFraction ->
@@ -239,7 +247,7 @@ fun ToneScreen(viewModel: AuraLineViewModel) {
             )
 
             AuraSliderRow(
-                label = "Factor Q (Ancho de banda)",
+                label = stringResource(R.string.tn_q_label),
                 valueText = String.format(Locale.US, "Q: %.2f", selectedBand.q),
                 value = selectedBand.q,
                 valueRange = 0.1f..10.0f,
@@ -283,7 +291,7 @@ fun ToneScreen(viewModel: AuraLineViewModel) {
 
         // 4. Presets Tonales Profesionales
         AuraCard(modifier = Modifier.fillMaxWidth()) {
-            SectionTitle(text = "Presets Tonales Profesionales")
+            SectionTitle(text = stringResource(R.string.tone_presets_title))
             Spacer(modifier = Modifier.height(8.dp))
             Row(
                 modifier = Modifier
@@ -311,26 +319,26 @@ fun ToneScreen(viewModel: AuraLineViewModel) {
         // 5. Control de Frecuencias de Cruce y Sub-bajo
         AuraCard(modifier = Modifier.fillMaxWidth()) {
             SectionTitle(
-                text = "Frecuencias de Cruce y Sub-bajo",
-                trailing = "${tone.bassFrequencyHz.toInt()} Hz | ${kilo(tone.trebleFrequencyHz)}"
+                text = stringResource(R.string.tn_crossover_title),
+                trailing = stringResource(R.string.tn_crossover_trailing, tone.bassFrequencyHz.toInt(), kilo(tone.trebleFrequencyHz))
             )
             Spacer(modifier = Modifier.height(6.dp))
             AuraSliderRow(
-                label = "Corte del sub-bajo",
-                valueText = "${tone.subCutoffHz.toInt()} Hz",
+                label = stringResource(R.string.tn_sub_cutoff_label),
+                valueText = stringResource(R.string.tn_hz, tone.subCutoffHz.toInt()),
                 value = tone.subCutoffHz,
                 valueRange = 20f..100f,
                 onValueChange = { viewModel.setSubCutoff(it) }
             )
             AuraSliderRow(
-                label = "Graves / medios",
-                valueText = "${tone.bassFrequencyHz.toInt()} Hz",
+                label = stringResource(R.string.tn_bass_label),
+                valueText = stringResource(R.string.tn_hz, tone.bassFrequencyHz.toInt()),
                 value = tone.bassFrequencyHz,
                 valueRange = 40f..400f,
                 onValueChange = { viewModel.setToneFrequencies(it, tone.trebleFrequencyHz) }
             )
             AuraSliderRow(
-                label = "Medios / agudos",
+                label = stringResource(R.string.tn_mid_label),
                 valueText = kilo(tone.trebleFrequencyHz),
                 value = tone.trebleFrequencyHz,
                 valueRange = 2000f..16000f,
@@ -340,7 +348,7 @@ fun ToneScreen(viewModel: AuraLineViewModel) {
 
         // 6. Imagen Estéreo y Volumen (Conservado sin alteraciones)
         AuraCard(modifier = Modifier.fillMaxWidth()) {
-            SectionTitle(text = "Imagen estéreo y volumen")
+            SectionTitle(text = stringResource(R.string.tn_stereo_title))
             Spacer(modifier = Modifier.height(6.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -352,11 +360,11 @@ fun ToneScreen(viewModel: AuraLineViewModel) {
                     onValueChange = { viewModel.setBalance(it) },
                     valueRange = -100f..100f,
                     diameter = 92.dp,
-                    label = "Balance",
+                    label = stringResource(R.string.tn_balance_label),
                     valueText = when {
-                        state.stereo.balance > 1f -> "D ${state.stereo.balance.toInt()}%"
-                        state.stereo.balance < -1f -> "I ${(-state.stereo.balance).toInt()}%"
-                        else -> "Centro"
+                        state.stereo.balance > 1f -> stringResource(R.string.tn_balance_right, state.stereo.balance.toInt())
+                        state.stereo.balance < -1f -> stringResource(R.string.tn_balance_left, (-state.stereo.balance).toInt())
+                        else -> stringResource(R.string.tn_balance_center)
                     }
                 )
                 AuraKnob(
@@ -364,16 +372,16 @@ fun ToneScreen(viewModel: AuraLineViewModel) {
                     onValueChange = { viewModel.setExpansion(it) },
                     valueRange = 1f..2f,
                     diameter = 92.dp,
-                    label = "Anchura",
-                    valueText = "${((state.stereo.expansion - 1f) * 100f).toInt()}%"
+                    label = stringResource(R.string.tn_width_label),
+                    valueText = stringResource(R.string.tn_percent, ((state.stereo.expansion - 1f) * 100f).toInt())
                 )
                 AuraKnob(
                     value = state.volume.percent,
                     onValueChange = { viewModel.setVolume(it) },
                     valueRange = 0f..100f,
                     diameter = 92.dp,
-                    label = "Volumen",
-                    valueText = "${state.volume.percent.toInt()}%"
+                    label = stringResource(R.string.tn_volume_label),
+                    valueText = stringResource(R.string.tn_percent, state.volume.percent.toInt())
                 )
             }
         }
@@ -623,18 +631,19 @@ private fun ParametricToneCurveView(
     )
 }
 
+@Composable
 private fun getBandContextHint(bandId: String): String = when (bandId) {
-    "sub" -> "Profundidad masiva (20–40 Hz): sub-bajo puro y vibración."
-    "deep_bass" -> "Cuerpo del bombo y sintetizadores graves (40–60 Hz)."
-    "bass" -> "Graves contundentes y calidez general (80–120 Hz)."
-    "low_mid" -> "Relleno y cuerpo en voces y baja frecuencia (200–300 Hz)."
-    "mid" -> "Cuerpo de voces e instrumentos acústicos (800–1200 Hz)."
-    "upper_mid" -> "Claridad y definición vocal (2–3 kHz)."
-    "presence" -> "Presencia y mordiente en guitarras y voces (3.5–5 kHz)."
-    "brilliance" -> "Brillo natural y definición de platillos (7–9 kHz)."
-    "treble" -> "Agudos cristalinos y aire superior (10–14 kHz)."
-    "air" -> "Apertura suprema y espacio acústico (16–20 kHz)."
-    else -> "Ajuste tonal preciso."
+    "sub" -> stringResource(R.string.tn_hint_sub)
+    "deep_bass" -> stringResource(R.string.tn_hint_deep_bass)
+    "bass" -> stringResource(R.string.tn_hint_bass)
+    "low_mid" -> stringResource(R.string.tn_hint_low_mid)
+    "mid" -> stringResource(R.string.tn_hint_mid)
+    "upper_mid" -> stringResource(R.string.tn_hint_upper_mid)
+    "presence" -> stringResource(R.string.tn_hint_presence)
+    "brilliance" -> stringResource(R.string.tn_hint_brilliance)
+    "treble" -> stringResource(R.string.tn_hint_treble)
+    "air" -> stringResource(R.string.tn_hint_air)
+    else -> stringResource(R.string.tn_hint_default)
 }
 
 private fun applyTonePreset(viewModel: AuraLineViewModel, presetName: String) {

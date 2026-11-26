@@ -37,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -59,13 +60,23 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.res.stringResource
+import com.auraline.core.ui.R
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -243,6 +254,8 @@ fun hapticFeedback(): () -> Unit {
 fun AuraCard(
     modifier: Modifier = Modifier,
     shapeRadius: Dp = 22.dp,
+    /** Borde de acento para tarjetas de primer nivel (estado del motor, héroe). */
+    borderColor: Color? = null,
     content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
 ) {
     val colors = AuraTheme.colors
@@ -267,7 +280,10 @@ fun AuraCard(
     Column(
         modifier = modifier
             .background(glassGradient, shape)
-            .border(1.dp, borderGradient, shape)
+            .then(
+                if (borderColor != null) Modifier.border(1.5.dp, borderColor, shape)
+                else Modifier.border(1.dp, borderGradient, shape)
+            )
             .padding(16.dp),
         content = content
     )
@@ -282,16 +298,18 @@ fun SectionTitle(text: String, trailing: String? = null, modifier: Modifier = Mo
     val colors = AuraTheme.colors
     val accent = controlAccent()
     Row(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) { heading() },
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = text.uppercase(),
-            color = colors.textSecondary.copy(alpha = 0.85f),
-            fontSize = 11.sp,
+            color = colors.textSecondary,
+            fontSize = 12.sp,
             fontWeight = FontWeight.Bold,
-            letterSpacing = 1.2.sp
+            letterSpacing = 1.1.sp
         )
         if (trailing != null) {
             Text(
@@ -323,6 +341,10 @@ fun StatusPill(text: String, color: Color, modifier: Modifier = Modifier) {
                 elevation = 2.dp
             )
             .background(colors.neumorphicCavity, pillShape)
+            // Estado del motor: TalkBack anuncia cambios de estado sin interrumpir.
+            .semantics(mergeDescendants = true) {
+                liveRegion = LiveRegionMode.Polite
+            }
             .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -357,7 +379,8 @@ fun SelectableChip(
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
     icon: ImageVector? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    contentDescription: String? = null
 ) {
     val colors = AuraTheme.colors
     val accent = controlAccent()
@@ -405,6 +428,11 @@ fun SelectableChip(
     val verticalPadding = if (text.isEmpty()) 12.dp else 8.dp
     val iconSize = if (text.isEmpty()) 22.dp else 16.dp
 
+    val chipStateDescription = stringResource(
+        if (selected) R.string.aura_selected else R.string.aura_not_selected
+    )
+    val chipContentDescription = contentDescription
+
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
@@ -412,6 +440,14 @@ fun SelectableChip(
             .background(backgroundBrush, shape)
             .border(1.5.dp, borderBrush, shape)
             .clip(shape)
+            .semantics {
+                role = Role.Button
+                stateDescription = chipStateDescription
+                // Chips sin texto (solo icono): descripción obligatoria para TalkBack.
+                if (text.isEmpty() && chipContentDescription != null) {
+                    this.contentDescription = chipContentDescription
+                }
+            }
             .combinedClickable(
                 onClick = {
                     haptic()
@@ -485,7 +521,18 @@ fun BandFader(
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = modifier.width(faderWidth)
+        modifier = modifier
+            .width(faderWidth)
+            // TalkBack: anuncia la banda y su ganancia, y permite ajustar
+            // deslizando arriba/abajo sobre el fader (sin depender del gesto visual).
+            .semantics(mergeDescendants = true) {
+                if (label.isNotEmpty()) contentDescription = label
+                if (valueText.isNotEmpty()) stateDescription = valueText
+                setProgress { newValue ->
+                    currentOnChange(newValue.coerceIn(currentRange.start, currentRange.endInclusive))
+                    true
+                }
+            }
     ) {
         Box(
             contentAlignment = Alignment.Center,
@@ -652,8 +699,8 @@ fun BandFader(
         if (subtitle.isNotEmpty()) {
             Text(
                 text = subtitle,
-                color = colors.textSecondary.copy(alpha = 0.7f),
-                fontSize = 8.sp,
+                color = colors.textSecondary.copy(alpha = 0.85f),
+                fontSize = 9.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 softWrap = false,
@@ -988,7 +1035,19 @@ fun AuraSliderRow(
     val span = (currentRange.endInclusive - currentRange.start).takeIf { it > 0f } ?: 1f
     val fraction = ((value - currentRange.start) / span).coerceIn(0f, 1f)
 
-    Column(modifier = modifier.fillMaxWidth()) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            // TalkBack: lee etiqueta + valor y permite ajustar con deslizamiento.
+            .semantics(mergeDescendants = true) {
+                contentDescription = label
+                stateDescription = valueText
+                setProgress { newValue ->
+                    currentOnChange(newValue.coerceIn(currentRange.start, currentRange.endInclusive))
+                    true
+                }
+            }
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1278,7 +1337,7 @@ fun ResponseCurve(
                             }
                         )
                     }
-                    .drawWithCache {
+            ) {
                         val plotWidth = size.width - axisLeft - axisRight
                         val plotHeight = size.height - axisTop - axisBottom
                         val centerY = axisTop + plotHeight / 2f
@@ -1312,8 +1371,7 @@ fun ResponseCurve(
                         val gridStroke = 1.dp.toPx()
                         val zeroDash = PathEffect.dashPathEffect(floatArrayOf(5f, 6f))
 
-                        onDrawBehind {
-                            if (plotWidth <= 0f || plotHeight <= 0f) return@onDrawBehind
+                        if (plotWidth <= 0f || plotHeight <= 0f) return@Canvas
 
                             // 1. Retícula: octavas y niveles en dB.
                             frequencyTicks.forEach { hz ->
@@ -1410,9 +1468,7 @@ fun ResponseCurve(
                                 )
                             }
                         }
-                    }
-            )
-        }
+            }
         bands.firstOrNull { it.id == draggedBandId }?.let { active ->
             Text(
                 text = "${formatFrequency(active.frequencyHz)} Hz · ${formatGain(active.gainDb)} dB",
@@ -1499,12 +1555,18 @@ fun AuraSwitch(
         elevation = 3.dp
     )
 
+    val stateLabel = stringResource(if (checked) R.string.aura_on else R.string.aura_off)
+
     Box(
         modifier = modifier
             .width(trackWidth)
             .height(trackHeight)
             .then(interactionModifier)
             .background(trackColor, RoundedCornerShape(999.dp))
+            .semantics {
+                role = Role.Switch
+                stateDescription = stateLabel
+            }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,

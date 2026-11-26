@@ -69,7 +69,7 @@ export function ToneScreen({
           Configura automáticamente los cruces de frecuencia, límites de sub-bajo y márgenes según tu dispositivo de audio.
         </p>
 
-        <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
+        <div className="flex items-center gap-2 overflow-x-auto pb-1 mt-2 min-w-max scrollbar-none">
           {UsageProfiles.map((profile) => {
             const isSelected = settings.usageProfile === profile.key;
             return (
@@ -221,7 +221,7 @@ export function ToneScreen({
         />
 
         {/* Quick Crossover presets */}
-        <div className="flex items-center gap-2 mt-2 pt-2 border-t border-white/5 overflow-x-auto pb-1 scrollbar-none">
+        <div className="flex items-center gap-2 mt-2 pt-2 border-t border-white/5 overflow-x-auto pb-1 min-w-max scrollbar-none">
           <span className="text-[10px] text-[#8E9BAE] font-medium uppercase tracking-wider shrink-0 mr-1">
             Cruces rápidos:
           </span>

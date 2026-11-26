@@ -64,7 +64,7 @@ export function AudioPlayerBar({
         </div>
       </div>
 
-      <div className="flex items-center gap-1.5 overflow-x-auto py-0.5">
+      <div className="flex items-center gap-1.5 overflow-x-auto py-0.5 min-w-max">
         <button
           type="button"
           onClick={() => handleToggle("music")}

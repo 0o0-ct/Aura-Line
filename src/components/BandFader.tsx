@@ -78,7 +78,7 @@ export function BandFader({
       {/* Gain readout */}
       <span
         className={cn(
-          "text-[10px] font-mono font-semibold transition-colors duration-200 mb-1 leading-none text-center",
+          "text-[10px] font-mono font-semibold transition-colors duration-200 mb-1 leading-none text-center whitespace-nowrap",
           highlighted ? "text-white" : "text-[#7B8B9E] group-hover:text-white/80"
         )}
         style={highlighted ? { color: accentColor } : undefined}
@@ -102,24 +102,29 @@ export function BandFader({
         {value !== 0 && (
           <div
             className="absolute left-1.5 right-1.5 rounded-full pointer-events-none transition-all duration-75"
-            style={{
-              top: value > 0 ? `${topPercent}%` : "50%",
-              bottom: value < 0 ? `${(norm) * 100}%` : "50%",
-              backgroundColor: `${accentColor}33`,
-              borderLeft: `2px solid ${accentColor}`,
-              borderRight: `2px solid ${accentColor}`,
-            }}
-          />
+            style={
+              value > 0
+                ? { top: `${topPercent}%`, height: `calc(50% - ${topPercent}%)` }
+                : { top: "50%", height: `calc(${topPercent}% - 50%)` }
+            }
+          >
+            <div
+              className="absolute inset-0 rounded-full"
+              style={{ backgroundColor: `${accentColor}33` }}
+            />
+          </div>
         )}
 
         {/* Tactile Capsule Extruded Thumb */}
         <div
-          className="absolute -left-1 -right-1 h-6 rounded-lg shadow-[0_4px_10px_rgba(0,0,0,0.8),inset_0_1px_1px_rgba(255,255,255,0.4)] border transition-transform pointer-events-none transform -translate-y-1/2 flex items-center justify-center"
+          className="absolute -left-1 -right-1 h-6 rounded-lg border transition-transform pointer-events-none transform -translate-y-1/2 flex items-center justify-center"
           style={{
             top: `${topPercent}%`,
             backgroundColor: highlighted ? "#1F2E42" : "#141D2B",
             borderColor: highlighted ? accentColor : "rgba(255,255,255,0.2)",
-            boxShadow: highlighted ? `0 0 12px ${accentColor}66` : undefined,
+            boxShadow: highlighted
+              ? `0 0 12px ${accentColor}66`
+              : "0 8px 18px rgba(0,0,0,0.55), inset 0 1px 0 rgba(255,255,255,0.35)",
           }}
         >
           {/* Thumb grip line */}

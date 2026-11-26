@@ -44,11 +44,10 @@ export function AuraSwitch({
       disabled={!enabled}
       onClick={() => enabled && onCheckedChange(!checked)}
       className={cn(
-        "relative inline-flex h-8 w-14 shrink-0 cursor-pointer rounded-full p-1 transition-all duration-300 ease-out focus:outline-none",
-        "border shadow-inner",
+        "relative inline-flex h-8 w-14 shrink-0 cursor-pointer rounded-full p-1 transition-all duration-300 ease-out focus:outline-none border",
         checked
-          ? "border-white/25 shadow-[0_0_16px_var(--glow)]"
-          : "bg-[#090D14] border-white/10 shadow-[inset_0_2px_4px_rgba(0,0,0,0.6)]",
+          ? "border-white/30 shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_0_16px_var(--glow)]"
+          : "bg-[#090D14] border-white/10 shadow-[inset_0_2px_6px_rgba(0,0,0,0.7)]",
         !enabled && "opacity-40 cursor-not-allowed"
       )}
       style={
@@ -116,8 +115,8 @@ export function SelectableChip({
       type="button"
       onClick={onClick}
       className={cn(
-        "relative px-3.5 py-1.5 rounded-full text-xs font-semibold tracking-tight transition-all duration-200 select-none",
-        "border shadow-sm active:scale-95 whitespace-nowrap",
+        "relative px-3.5 py-1.5 rounded-full text-xs font-semibold tracking-tight transition-all duration-200 select-none whitespace-nowrap shrink-0",
+        "border shadow-sm active:scale-95",
         selected
           ? "border-white/30 text-[#07090E] shadow-[0_2px_10px_var(--chip-glow)]"
           : "bg-white/[0.04] text-[#8E9BAE] border-white/[0.08] hover:bg-white/[0.08] hover:text-white",
@@ -200,6 +199,21 @@ export function AuraSliderRow({
             }}
           />
         </div>
+
+        {/* Custom neumorphic thumb — no factory M3 thumb */}
+        <div
+          className="absolute top-1/2 -translate-y-1/2 w-3 h-3 rounded-full pointer-events-none transition-transform duration-75"
+          style={{
+            left: `${pct}%`,
+            transform: "translate(-50%, -50%)",
+            backgroundColor: enabled ? accentColor : "#141D2B",
+            border: `1px solid ${enabled ? `${accentColor}55` : "rgba(255,255,255,0.12)"}`,
+            boxShadow: enabled
+              ? `0 0 8px ${accentColor}88`
+              : "0 4px 8px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.35)",
+          }}
+        />
+
         <input
           type="range"
           min={min}

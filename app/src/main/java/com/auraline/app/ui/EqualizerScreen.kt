@@ -53,12 +53,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import com.auraline.app.R
 import com.auraline.app.domain.AuraLineViewModel
 import com.auraline.core.domain.AcousticRegion
 import com.auraline.core.domain.AudioRoute
@@ -88,6 +90,7 @@ import com.auraline.core.ui.components.AuraDepth
 import com.auraline.core.ui.components.AuraKnob
 import com.auraline.core.ui.components.AuraSliderRow
 import com.auraline.core.ui.components.AuraSurface
+import com.auraline.core.ui.components.AuraSwitch
 import com.auraline.core.ui.components.BandFader
 import com.auraline.core.ui.components.ResponseCurve
 import com.auraline.core.ui.components.SectionTitle
@@ -167,6 +170,14 @@ fun EqualizerScreen(viewModel: AuraLineViewModel) {
             .padding(top = 148.dp, bottom = 140.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
+        // PUNTO FOCAL (hallazgo 7): el estado REAL del motor es el primer elemento,
+        // con parámetros vivos visibles sin abrir nada.
+        EngineStatusCard(
+            engine = engine,
+            state = state,
+            onToggleBypass = { viewModel.setBypass(!state.bypass) }
+        )
+
         // INSTRUMENTO PRINCIPAL: curva grande, nodos arrastrables y RTA alineado.
         AuraSurface(
             modifier = Modifier.fillMaxWidth(),
@@ -206,9 +217,6 @@ fun EqualizerScreen(viewModel: AuraLineViewModel) {
                 onBandGainChange = viewModel::setBandGain
             )
         }
-
-        // La plomería del motor va DESPUÉS del instrumento: no estorba al editar.
-        EngineStatusCard(engine = engine, state = state, onToggleBypass = { viewModel.setBypass(!state.bypass) })
 
         // BIBLIOTECA DE PREAJUSTES CATEGORIZADA
         AuraCard(modifier = Modifier.fillMaxWidth()) {
@@ -566,8 +574,11 @@ fun EqualizerScreen(viewModel: AuraLineViewModel) {
             onFocus = { viewModel.focusLowSource(it) }
         )
 
-        // FILTROS AUXILIARES (HPF / LPF / SHELVES)
-        AuraCard(modifier = Modifier.fillMaxWidth()) {
+        // FILTROS AUXILIARES (HPF / LPF / SHELVES) — nivel secundario (hallazgo 8)
+        AuraSurface(
+            modifier = Modifier.fillMaxWidth(),
+            depth = AuraDepth.Surface
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 SectionTitle(
                     text = "Filtros auxiliares",
@@ -661,24 +672,26 @@ fun EqualizerScreen(viewModel: AuraLineViewModel) {
             )
         }
 
-        // PREAMPLIFICACIÓN Y COMPARACIÓN A/B
+        // CADENA DE PROCESADO (hallazgo 6): preamp + módulos de protección con sus
+        // parámetros visibles, en el tab donde se edita el sonido (no en Ajustes).
         AuraCard(modifier = Modifier.fillMaxWidth()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                SectionTitle(
-                    text = "Preamplificación de entrada",
-                    trailing = "${formatGain(state.preampDb)} dB",
-                    modifier = Modifier.weight(1f)
-                )
-                SelectableChip(
-                    text = if (state.bypass) "A/B Comparación (Plana)" else "A/B Comparación",
-                    selected = state.bypass,
-                    onClick = {
-                        haptic()
-                        viewModel.setBypass(!state.bypass)
-                    }
-                )
-            }
-            Spacer(modifier = Modifier.height(16.dp))
+            SectionTitle(
+                text = stringResource(R.string.eq_chain_title),
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = stringResource(R.string.eq_chain_subtitle),
+                color = colors.textSecondary,
+                fontSize = 11.sp
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Preamplificación
+            SectionTitle(
+                text = stringResource(R.string.eq_preamp_section),
+                trailing = "${formatGain(state.preampDb)} dB"
+            )
+            Spacer(modifier = Modifier.height(8.dp))
             Box(
                 modifier = Modifier.fillMaxWidth(),
                 contentAlignment = Alignment.Center
@@ -687,7 +700,7 @@ fun EqualizerScreen(viewModel: AuraLineViewModel) {
                     value = state.preampDb,
                     onValueChange = { viewModel.setPreamp(it) },
                     valueRange = -15f..15f,
-                    label = "Preamplificador",
+                    label = stringResource(R.string.eq_preamp_section),
                     valueText = "${formatGain(state.preampDb)} dB",
                     diameter = 132.dp
                 )
@@ -695,7 +708,7 @@ fun EqualizerScreen(viewModel: AuraLineViewModel) {
             if (state.autoPreamp) {
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "AutoPreamp activo: protege automáticamente contra recortes digitales y clipping.",
+                    text = stringResource(R.string.eq_preamp_note),
                     color = colors.positive,
                     fontSize = 11.sp,
                     textAlign = TextAlign.Center,
@@ -705,11 +718,53 @@ fun EqualizerScreen(viewModel: AuraLineViewModel) {
             if (state.bypass) {
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "Comparación A/B activa: escuchando la señal plana sin curvas.",
+                    text = stringResource(R.string.eq_ab_note),
                     color = colors.warning,
                     fontSize = 11.sp,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Módulos de protección con parámetro visible (antes: interruptores sueltos en Ajustes)
+            SectionTitle(text = stringResource(R.string.eq_protection_title))
+            Spacer(modifier = Modifier.height(4.dp))
+            SettingSwitch(
+                title = stringResource(R.string.eq_auto_headroom),
+                subtitle = stringResource(R.string.eq_auto_headroom_desc),
+                checked = state.autoPreamp,
+                onCheckedChange = { viewModel.setAutoPreamp(it) }
+            )
+            SettingSwitch(
+                title = stringResource(R.string.eq_limiter),
+                subtitle = stringResource(R.string.eq_limiter_desc),
+                checked = state.modules.limiter,
+                onCheckedChange = { viewModel.setModules(state.modules.copy(limiter = it)) }
+            )
+            if (state.modules.limiter) {
+                AuraSliderRow(
+                    label = stringResource(R.string.eq_ceiling),
+                    valueText = "%.1f dBFS".format(state.compressor.limiterCeiling),
+                    value = state.compressor.limiterCeiling,
+                    valueRange = -12f..-0.1f,
+                    onValueChange = { viewModel.setCompressor(state.compressor.copy(limiterCeiling = it)) }
+                )
+            }
+            SettingSwitch(
+                title = stringResource(R.string.eq_gate),
+                subtitle = stringResource(R.string.eq_gate_desc),
+                checked = state.modules.gate,
+                onCheckedChange = { viewModel.setModules(state.modules.copy(gate = it)) }
+            )
+            if (state.modules.gate) {
+                AuraSliderRow(
+                    label = stringResource(R.string.eq_gate_threshold),
+                    valueText = stringResource(R.string.eq_value_db, state.gate.thresholdDb.toInt()),
+                    value = state.gate.thresholdDb,
+                    valueRange = -90f..-20f,
+                    onValueChange = { viewModel.setGate(state.gate.copy(thresholdDb = it)) }
                 )
             }
         }
@@ -1172,7 +1227,11 @@ private fun LowSourcesCard(
     var selectedCategory by remember { mutableStateOf<SourceCategory?>(null) }
     val haptic = hapticFeedback()
 
-    AuraCard(modifier = Modifier.fillMaxWidth()) {
+    // Nivel secundario: superficie baja para que no compita con curva y consola.
+    AuraSurface(
+        modifier = Modifier.fillMaxWidth(),
+        depth = AuraDepth.Surface
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1354,30 +1413,60 @@ fun EngineStatusCard(
     var expanded by remember { mutableStateOf(false) }
     val running = engine.running
 
-    AuraCard(modifier = Modifier.fillMaxWidth()) {
+    AuraCard(
+        modifier = Modifier.fillMaxWidth(),
+        borderColor = if (running) colors.accent.copy(alpha = 0.85f)
+        else colors.outline.copy(alpha = 0.5f)
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Cadena de procesado de audio",
+                    text = stringResource(R.string.eq_engine_title),
                     color = colors.textPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold
                 )
                 Text(
                     text = if (running) {
-                        "${engine.activeStages}/${engine.stages.size} etapas activas · ${engine.sessions.size} sesión(es)"
+                        stringResource(R.string.eq_engine_stages_count, engine.activeStages, engine.stages.size)
                     } else {
-                        "Inactiva: activa el motor para procesar la salida"
+                        stringResource(R.string.eq_engine_off_hint)
                     },
                     color = colors.textSecondary,
                     fontSize = 12.sp
                 )
             }
             StatusPill(
-                text = if (running) "EN VIVO" else "INACTIVA",
+                text = stringResource(if (running) R.string.eq_engine_live else R.string.eq_engine_idle),
                 color = if (running) colors.positive else colors.textSecondary
             )
         }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Parámetros reales del motor, SIEMPRE visibles (sin enlace ni modal).
+        Text(
+            text = stringResource(R.string.eq_engine_route, engine.route.label),
+            color = colors.textPrimary,
+            fontSize = 13.sp
+        )
+        engine.outputName?.let { output ->
+            Text(
+                text = stringResource(R.string.eq_engine_output, output),
+                color = colors.textSecondary,
+                fontSize = 12.sp
+            )
+        }
+        Text(
+            text = stringResource(
+                R.string.eq_engine_format,
+                engine.sampleRateHz,
+                engine.channels,
+                engine.sessions.size
+            ),
+            color = colors.textSecondary,
+            fontSize = 12.sp
+        )
 
         AnimatedVisibility(visible = expanded) {
             Column(modifier = Modifier.padding(top = 12.dp)) {
@@ -1432,16 +1521,28 @@ fun EngineStatusCard(
                 contentPadding = PaddingValues(0.dp)
             ) {
                 Text(
-                    text = if (expanded) "Ocultar detalle" else "Ver estado del motor",
+                    text = stringResource(
+                        if (expanded) R.string.eq_engine_hide_stages else R.string.eq_engine_show_stages
+                    ),
                     color = colors.accent,
                     fontSize = 12.sp
                 )
             }
-            SelectableChip(
-                text = if (state.bypass) "Bypass activo" else "Bypass",
-                selected = state.bypass,
-                onClick = onToggleBypass
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = stringResource(if (state.bypass) R.string.eq_bypass_active else R.string.eq_bypass),
+                    color = if (state.bypass) colors.warning else colors.textSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                AuraSwitch(
+                    checked = state.bypass,
+                    onCheckedChange = { onToggleBypass() }
+                )
+            }
         }
     }
 }

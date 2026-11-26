@@ -1,0 +1,44 @@
+<resources>
+    <!-- Tono: perfil de salida acústica -->
+    <string name="tn_output_profile_title">Perfil de salida acústica</string>
+    <string name="tn_no_profile">Sin elegir</string>
+    <string name="tn_profile_info">%1$s · Corte %2$d Hz · Cruces %3$d Hz / %4$s</string>
+    <string name="tn_active_bands">%1$d bandas activas</string>
+
+    <!-- Tono: inspector de banda -->
+    <string name="tn_band_label">Banda: %1$s</string>
+    <string name="tn_gain_label">Ganancia (%1$s)</string>
+    <string name="tn_freq_label">Frecuencia central</string>
+    <string name="tn_hz">%1$d Hz</string>
+    <string name="tn_q_label">Factor Q (Ancho de banda)</string>
+
+    <!-- Tono: pistas de contexto por banda -->
+    <string name="tn_hint_sub">Profundidad masiva (20–40 Hz): sub-bajo puro y vibración.</string>
+    <string name="tn_hint_deep_bass">Cuerpo del bombo y sintetizadores graves (40–60 Hz).</string>
+    <string name="tn_hint_bass">Graves contundentes y calidez general (80–120 Hz).</string>
+    <string name="tn_hint_low_mid">Relleno y cuerpo en voces y baja frecuencia (200–300 Hz).</string>
+    <string name="tn_hint_mid">Cuerpo de voces e instrumentos acústicos (800–1200 Hz).</string>
+    <string name="tn_hint_upper_mid">Claridad y definición vocal (2–3 kHz).</string>
+    <string name="tn_hint_presence">Presencia y mordiente en guitarras y voces (3.5–5 kHz).</string>
+    <string name="tn_hint_brilliance">Brillo natural y definición de platillos (7–9 kHz).</string>
+    <string name="tn_hint_treble">Agudos cristalinos y aire superior (10–14 kHz).</string>
+    <string name="tn_hint_air">Apertura suprema y espacio acústico (16–20 kHz).</string>
+    <string name="tn_hint_default">Ajuste tonal preciso.</string>
+
+    <!-- Tono: frecuencias de cruce y sub-bajo -->
+    <string name="tn_crossover_title">Frecuencias de Cruce y Sub-bajo</string>
+    <string name="tn_crossover_trailing">%1$d Hz | %2$s</string>
+    <string name="tn_sub_cutoff_label">Corte del sub-bajo</string>
+    <string name="tn_bass_label">Graves / medios</string>
+    <string name="tn_mid_label">Medios / agudos</string>
+
+    <!-- Tono: imagen estéreo y volumen -->
+    <string name="tn_stereo_title">Imagen estéreo y volumen</string>
+    <string name="tn_balance_label">Balance</string>
+    <string name="tn_balance_right">D %1$d%%</string>
+    <string name="tn_balance_left">I %1$d%%</string>
+    <string name="tn_balance_center">Centro</string>
+    <string name="tn_width_label">Anchura</string>
+    <string name="tn_volume_label">Volumen</string>
+    <string name="tn_percent">%1$d%%</string>
+</resources>

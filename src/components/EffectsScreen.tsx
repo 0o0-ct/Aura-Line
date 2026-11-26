@@ -27,7 +27,9 @@ export function EffectsScreen({
 }: EffectsScreenProps) {
   const reverb = state.reverb;
   const compressor = state.compressor;
-  const effectsOn = state.effectsEnabled && state.motorEnabled;
+  const modulesActive = Object.values(state.modules).some((m) => m);
+  const effectsOn = state.motorEnabled && (state.effectsEnabled || modulesActive);
+  const processingActive = state.motorEnabled && (state.effectsEnabled || modulesActive);
 
   const compressorStage = engine.stages.find((s) => s.name.startsWith("Compresor"));
   const reverbStage = engine.stages.find((s) => s.name.startsWith("Reverb"));
@@ -42,8 +44,9 @@ export function EffectsScreen({
             title="Ecualizador"
             subtitle="bandas + tono"
             checked={state.modules.equalizer}
+            enabled={state.motorEnabled}
             onCheckedChange={(checked) =>
-              repo.setModules({ ...state.modules, equalizer: checked })
+              repo.setModule("equalizer", checked)
             }
             accentColor={accentColor}
           />
@@ -51,45 +54,40 @@ export function EffectsScreen({
             title="Puerta / Expansor"
             subtitle="limpia el ruido de fondo"
             checked={state.modules.gate}
-            onCheckedChange={(checked) =>
-              repo.setModules({ ...state.modules, gate: checked })
-            }
+            enabled={state.motorEnabled}
+            onCheckedChange={(checked) => repo.setModule("gate", checked)}
             accentColor={accentColor}
           />
           <ModuleRow
             title="Compresor multibanda"
             subtitle="3 bandas"
             checked={state.modules.compressor}
-            onCheckedChange={(checked) =>
-              repo.setModules({ ...state.modules, compressor: checked })
-            }
+            enabled={state.motorEnabled}
+            onCheckedChange={(checked) => repo.setModule("compressor", checked)}
             accentColor={accentColor}
           />
           <ModuleRow
             title="Limitador"
             subtitle="techo a −1 dBFS"
             checked={state.modules.limiter}
-            onCheckedChange={(checked) =>
-              repo.setModules({ ...state.modules, limiter: checked })
-            }
+            enabled={state.motorEnabled}
+            onCheckedChange={(checked) => repo.setModule("limiter", checked)}
             accentColor={accentColor}
           />
           <ModuleRow
             title="Reverb"
             subtitle="sala y cola"
             checked={state.modules.reverb}
-            onCheckedChange={(checked) =>
-              repo.setModules({ ...state.modules, reverb: checked })
-            }
+            enabled={state.motorEnabled}
+            onCheckedChange={(checked) => repo.setModule("reverb", checked)}
             accentColor={accentColor}
           />
           <ModuleRow
             title="Anchura estéreo"
             subtitle="Virtualizer"
             checked={state.modules.width}
-            onCheckedChange={(checked) =>
-              repo.setModules({ ...state.modules, width: checked })
-            }
+            enabled={state.motorEnabled}
+            onCheckedChange={(checked) => repo.setModule("width", checked)}
             accentColor={accentColor}
           />
         </div>
@@ -133,14 +131,38 @@ export function EffectsScreen({
             <p className="text-xs text-[#8E9BAE] mt-0.5">
               {!state.motorEnabled
                 ? "El motor está apagado"
-                : state.effectsEnabled
+                : processingActive
                 ? "Compresor y reverb activos"
                 : "Compresor y reverb desactivados"}
             </p>
           </div>
           <AuraSwitch
-            checked={state.effectsEnabled}
-            onCheckedChange={(checked) => repo.setEffectsEnabled(checked)}
+            checked={processingActive}
+            onCheckedChange={(checked) => {
+              if (checked) {
+                // Encender el procesado maestro enciende la rack completa.
+                repo.setEffectsEnabled(true);
+                repo.setModules({
+                  equalizer: true,
+                  gate: true,
+                  compressor: true,
+                  limiter: true,
+                  reverb: true,
+                  width: true,
+                });
+              } else {
+                // Al desactivar el procesado maestro se desarman los módulos de la rack.
+                repo.setEffectsEnabled(false);
+                repo.setModules({
+                  equalizer: false,
+                  gate: false,
+                  compressor: false,
+                  limiter: false,
+                  reverb: false,
+                  width: false,
+                });
+              }
+            }}
             enabled={state.motorEnabled}
             accentColor={accentColor}
           />
@@ -218,7 +240,7 @@ export function EffectsScreen({
       {/* Reverb Card */}
       <AuraCard>
         <SectionTitle text="Reverb" trailing="elige una sala" />
-        <div className="flex items-center gap-2 overflow-x-auto pb-1 mt-2 mb-3 scrollbar-none">
+        <div className="flex items-center gap-2 overflow-x-auto pb-1 mt-2 mb-3 min-w-max scrollbar-none">
           {ReverbPresets.map((preset) => (
             <SelectableChip
               key={preset.name}
@@ -320,12 +342,14 @@ function ModuleRow({
   checked,
   onCheckedChange,
   accentColor,
+  enabled = true,
 }: {
   title: string;
   subtitle: string;
   checked: boolean;
   onCheckedChange: (checked: boolean) => void;
   accentColor?: string;
+  enabled?: boolean;
 }) {
   return (
     <div className="flex items-center justify-between py-2.5">
@@ -336,6 +360,7 @@ function ModuleRow({
       <AuraSwitch
         checked={checked}
         onCheckedChange={onCheckedChange}
+        enabled={enabled}
         accentColor={accentColor}
       />
     </div>
