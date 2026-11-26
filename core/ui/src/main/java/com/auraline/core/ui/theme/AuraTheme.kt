@@ -17,9 +17,57 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import kotlin.math.pow
 
 
 private fun Color.calcLuminance(): Float = 0.299f * red + 0.587f * green + 0.114f * blue
+
+private fun srgbToLinear(channel: Float): Float {
+    val c = channel.coerceIn(0f, 1f)
+    return if (c <= 0.04045f) c / 12.92f else ((c + 0.055f) / 1.055f).pow(2.4f)
+}
+
+/** Luminancia relativa WCAG 2.1 (no la media ponderada sRGB). */
+private fun Color.relativeLuminance(): Float =
+    0.2126f * srgbToLinear(red) + 0.7152f * srgbToLinear(green) + 0.0722f * srgbToLinear(blue)
+
+/** Ratio de contraste WCAG entre dos colores opacos. */
+fun contrastRatio(a: Color, b: Color): Float {
+    val la = a.relativeLuminance()
+    val lb = b.relativeLuminance()
+    return (maxOf(la, lb) + 0.05f) / (minOf(la, lb) + 0.05f)
+}
+
+/**
+ * Color legible (blanco o negro) sobre un fondo cualquiera. Se usa para
+ * `onAccent`: con 30 paletas no se puede fijar `Color.Black` a ciegas.
+ * El peor caso de max(contraste blanco, contraste negro) es ~4.58:1.
+ */
+fun readableOn(background: Color): Color =
+    if (contrastRatio(Color.White, background) >= contrastRatio(Color.Black, background)) {
+        Color.White
+    } else {
+        Color.Black
+    }
+
+/**
+ * Ajusta un color derivado de la paleta hasta alcanzar AA (4.5:1) contra
+ * todas las superficies donde se pinta. Conserva el matiz siempre que puede.
+ */
+private fun readableTextOn(candidate: Color, backgrounds: List<Color>): Color {
+    fun Color.isReadable() = backgrounds.all { contrastRatio(this, it) >= 4.5f }
+    if (candidate.isReadable()) return candidate
+
+    val averageLuminance = backgrounds.map { it.relativeLuminance() }.average().toFloat()
+    val target = if (averageLuminance < 0.5f) Color.White else Color.Black
+    var ratio = 0.1f
+    while (ratio <= 1f) {
+        val adjusted = blendColors(candidate, target, ratio).copy(alpha = 1f)
+        if (adjusted.isReadable()) return adjusted
+        ratio += 0.1f
+    }
+    return target
+}
 
 private fun blendColors(c1: Color, c2: Color, ratio: Float): Color {
     val inv = 1f - ratio
@@ -110,6 +158,7 @@ fun paletteFor(key: String): AuraPalette =
 @Immutable
 data class AuraColors(
     val accent: Color,
+    val onAccent: Color = readableOn(accent),
     val background: Color,
     val surface: Color,
     val surfaceElevated: Color,
@@ -160,7 +209,10 @@ fun buildMonochromaticTheme(palette: AuraPalette): AuraColors {
 
     // Textos con nitidez absoluta y tinte suave de la paleta:
     val textPrimary = blendColors(brightest, Color(0xFFF6F8FC), 0.70f)
-    val textSecondary = blendColors(mid, textPrimary, 0.35f).copy(alpha = 0.80f)
+    // Antes se derivaba del tono medio con alpha 0.8: cian sobre teal, ilegible.
+    // Ahora se corrige contra TODAS las superficies donde se usa.
+    val secondaryCandidate = blendColors(mid, textPrimary, 0.35f)
+    val textSecondary = readableTextOn(secondaryCandidate, listOf(background, surface, surfaceElevated))
 
     // Neumorfismo 3D:
     // Highlight superior izquierdo: brillo en la dirección de la luz con el matiz del acento
@@ -177,6 +229,7 @@ fun buildMonochromaticTheme(palette: AuraPalette): AuraColors {
 
     return AuraColors(
         accent = accent,
+        onAccent = readableOn(accent),
         background = background,
         surface = surface,
         surfaceElevated = surfaceElevated,
@@ -254,11 +307,11 @@ fun AuraLineTheme(
         }
         darkTheme -> darkColorScheme(
             primary = colors.accent,
-            onPrimary = Color.Black,
+            onPrimary = colors.onAccent,
             primaryContainer = blendColors(colors.accent, colors.surface, 0.3f),
             onPrimaryContainer = colors.textPrimary,
             secondary = colors.accent,
-            onSecondary = Color.Black,
+            onSecondary = colors.onAccent,
             secondaryContainer = colors.surfaceElevated,
             onSecondaryContainer = colors.textPrimary,
             background = colors.background,
@@ -273,11 +326,11 @@ fun AuraLineTheme(
         )
         else -> lightColorScheme(
             primary = colors.accent,
-            onPrimary = Color.White,
+            onPrimary = colors.onAccent,
             primaryContainer = blendColors(colors.accent, Color.White, 0.8f),
             onPrimaryContainer = Color.Black,
             secondary = colors.accent,
-            onSecondary = Color.White,
+            onSecondary = colors.onAccent,
             background = Color(0xFFFCFDFD),
             onBackground = Color(0xFF1A1C1E),
             surface = Color(0xFFFDF8F8),

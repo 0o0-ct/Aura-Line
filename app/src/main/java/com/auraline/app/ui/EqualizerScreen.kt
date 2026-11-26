@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import com.auraline.app.domain.AuraLineViewModel
 import com.auraline.core.domain.AcousticRegion
+import com.auraline.core.domain.AudioRoute
 import com.auraline.core.domain.EngineStatus
 import com.auraline.core.domain.EqBand
 import com.auraline.core.domain.FactoryPreset
@@ -91,7 +92,6 @@ import com.auraline.core.ui.components.BandFader
 import com.auraline.core.ui.components.ResponseCurve
 import com.auraline.core.ui.components.SectionTitle
 import com.auraline.core.ui.components.SelectableChip
-import com.auraline.core.ui.components.SpectrumBars
 import com.auraline.core.ui.components.StatusPill
 import com.auraline.core.ui.components.formatFrequency
 import com.auraline.core.ui.components.formatGain
@@ -110,7 +110,9 @@ fun EqualizerScreen(viewModel: AuraLineViewModel) {
     val haptic = hapticFeedback()
     val scope = rememberCoroutineScope()
 
-    var windowSize by remember { mutableStateOf(0) } // 0 = 8, 1 = 12, 2 = todas
+    // La vista principal es el gráfico con 25 nodos; los faders son el inspector
+    // auxiliar. Por eso se abre con todas las bandas, no con la vieja "Ventana 8".
+    var windowSize by remember { mutableStateOf(2) } // 0 = 8, 1 = 12, 2 = todas
     var pendingPresetName by remember { mutableStateOf("") }
     var showSaveDialog by remember { mutableStateOf(false) }
     var showExportImportDialog by remember { mutableStateOf(false) }
@@ -165,10 +167,7 @@ fun EqualizerScreen(viewModel: AuraLineViewModel) {
             .padding(top = 148.dp, bottom = 140.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        // CADENA Y ESTADO DEL MOTOR
-        EngineStatusCard(engine = engine, state = state, onToggleBypass = { viewModel.setBypass(!state.bypass) })
-
-        // CURVA DE RESPUESTA Y ANALIZADOR ESPECTRAL
+        // INSTRUMENTO PRINCIPAL: curva grande, nodos arrastrables y RTA alineado.
         AuraSurface(
             modifier = Modifier.fillMaxWidth(),
             depth = AuraDepth.Raised
@@ -176,7 +175,7 @@ fun EqualizerScreen(viewModel: AuraLineViewModel) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 SectionTitle(
                     text = "Curva de respuesta",
-                    trailing = state.presetName,
+                    trailing = "${if (engine.sampleRateHz > 0) engine.sampleRateHz else 48_000} Hz",
                     modifier = Modifier.weight(1f)
                 )
                 TextButton(
@@ -189,13 +188,27 @@ fun EqualizerScreen(viewModel: AuraLineViewModel) {
                     Text("Guía acústica", color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
             }
+            Text(
+                text = "${state.presetName} · preamp ${formatGain(state.preampDb)} dB · " +
+                    (if (state.bypass) "A/B: curva plana" else "curva real del motor"),
+                color = colors.textSecondary,
+                fontSize = 11.sp
+            )
             Spacer(modifier = Modifier.height(6.dp))
 
-            // Rejilla de curvas
-            ResponseCurve(bands = bands, gainRangeDb = range)
-            Spacer(modifier = Modifier.height(8.dp))
-            SpectrumBars(levels = spectrum, edges = bands.map { it.frequencyHz })
+            ResponseCurve(
+                state = state,
+                bands = bands,
+                gainRangeDb = range,
+                sampleRateHz = engine.sampleRateHz,
+                isBluetooth = engine.route == AudioRoute.BLUETOOTH,
+                spectrum = spectrum,
+                onBandGainChange = viewModel::setBandGain
+            )
         }
+
+        // La plomería del motor va DESPUÉS del instrumento: no estorba al editar.
+        EngineStatusCard(engine = engine, state = state, onToggleBypass = { viewModel.setBypass(!state.bypass) })
 
         // BIBLIOTECA DE PREAJUSTES CATEGORIZADA
         AuraCard(modifier = Modifier.fillMaxWidth()) {
@@ -428,17 +441,17 @@ fun EqualizerScreen(viewModel: AuraLineViewModel) {
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 SelectableChip(
-                    text = "Ventana 8",
+                    text = "8 bandas",
                     selected = windowSize == 0,
                     onClick = { windowSize = 0 }
                 )
                 SelectableChip(
-                    text = "12",
+                    text = "12 bandas",
                     selected = windowSize == 1,
                     onClick = { windowSize = 1 }
                 )
                 SelectableChip(
-                    text = "Todas (${bands.size})",
+                    text = "25 bandas",
                     selected = windowSize == 2,
                     onClick = { windowSize = 2 }
                 )

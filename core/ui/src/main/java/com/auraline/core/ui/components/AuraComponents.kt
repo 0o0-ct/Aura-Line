@@ -1,5 +1,6 @@
 package com.auraline.core.ui.components
 
+import android.graphics.Paint as AndroidPaint
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -61,19 +62,22 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.auraline.core.domain.EqBand
+import com.auraline.core.domain.EqualizerState
+import com.auraline.core.domain.FrequencyResponse
 import com.auraline.core.ui.theme.AuraTheme
 import kotlin.math.cos
-import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.pow
 import kotlin.math.sin
 
 /** Cuando el motor está apagado los controles pierden el color de acento. */
@@ -1118,171 +1122,332 @@ fun AuraSliderRow(
 }
 
 /**
- * Pantalla de osciloscopio de estudio para la curva de respuesta:
- * Bisel cóncavo de cristal ahumado, retícula de rejilla de frecuencias,
- * resplandor de neón en la curva de ecualización y nodos iluminados.
+ * Instrumento principal del ecualizador: curva de respuesta veraz con ejes
+ * Hz/dB, nodos arrastrables y el analizador de espectro superpuesto en el
+ * MISMO eje logarítmico. Sustituye al parche de 8 faders como vista principal.
+ *
+ * La curva se calcula con [FrequencyResponse], que refleja la cadena audible
+ * real: preamp con headroom, bandas, HPF/LPF, shelves, tono, sub-bajo y bypass.
  */
 @Composable
 fun ResponseCurve(
+    state: EqualizerState,
     bands: List<EqBand>,
     modifier: Modifier = Modifier,
     gainRangeDb: Float = 12f,
-    height: Dp = 105.dp
+    sampleRateHz: Int = 48_000,
+    isBluetooth: Boolean = false,
+    spectrum: FloatArray = FloatArray(0),
+    height: Dp = 250.dp,
+    onBandGainChange: (bandId: Int, gainDb: Float) -> Unit = { _, _ -> },
+    onBandSelected: (EqBand) -> Unit = {}
 ) {
     val colors = AuraTheme.colors
     val accent = controlAccent()
     val shape = RoundedCornerShape(18.dp)
+    val haptic = hapticFeedback()
+    val density = LocalDensity.current
 
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(height)
-            .neumorphicConcave(
-                radius = 18.dp,
-                shadowColor = colors.neumorphicCavity,
-                highlightColor = Color(0x0AFFFFFF),
-                elevation = 6.dp
-            )
-            .background(
-                Brush.verticalGradient(
-                    listOf(colors.neumorphicCavity, colors.background)
-                ),
-                shape
-            )
-    ) {
+    val currentOnGainChange by rememberUpdatedState(onBandGainChange)
+    val currentOnSelected by rememberUpdatedState(onBandSelected)
+    val currentBands by rememberUpdatedState(bands)
+
+    val rangeDb = gainRangeDb.coerceIn(3f, 36f)
+    val snapshot = remember(state, bands, sampleRateHz, isBluetooth) {
+        FrequencyResponse.snapshot(state, bands, sampleRateHz, isBluetooth)
+    }
+    val curveDb = remember(snapshot) { FrequencyResponse.sampleCurve(snapshot, 128) }
+    val currentSnapshot by rememberUpdatedState(snapshot)
+
+    var draggedBandId by remember { mutableStateOf(-1) }
+    var dragStartY by remember { mutableFloatStateOf(0f) }
+    var dragStartGain by remember { mutableFloatStateOf(0f) }
+
+    val axisLeft = with(density) { 34.dp.toPx() }
+    val axisRight = with(density) { 10.dp.toPx() }
+    val axisTop = with(density) { 10.dp.toPx() }
+    val axisBottom = with(density) { 22.dp.toPx() }
+    val labelSize = with(density) { 11.sp.toPx() }
+    val labelPaint = remember { AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG) }
+
+    val frequencyTicks = listOf(20f, 50f, 100f, 200f, 500f, 1_000f, 2_000f, 5_000f, 10_000f, 20_000f)
+    val dbTicks = listOf(-rangeDb, -rangeDb / 2f, 0f, rangeDb / 2f, rangeDb)
+
+    fun xFor(frequencyHz: Float, plotWidth: Float): Float =
+        axisLeft + FrequencyResponse.fractionFor(frequencyHz) * plotWidth
+
+    fun yFor(db: Float, plotHeight: Float, centerY: Float): Float =
+        centerY - (db / rangeDb).coerceIn(-1.15f, 1.15f) * (plotHeight / 2.3f)
+
+    fun nearestBand(
+        bandList: List<EqBand>,
+        snap: FrequencyResponse.Snapshot,
+        x: Float,
+        y: Float,
+        plotWidth: Float,
+        plotHeight: Float,
+        centerY: Float
+    ): EqBand? {
+        if (plotWidth <= 0f || plotHeight <= 0f) return null
+        var best: EqBand? = null
+        var bestDistance = Float.MAX_VALUE
+        for (band in bandList) {
+            val nodeX = xFor(band.frequencyHz, plotWidth)
+            val nodeY = yFor(snap.gainAt(band.frequencyHz), plotHeight, centerY)
+            val distance = kotlin.math.hypot(nodeX - x, (nodeY - y) * 0.45f)
+            if (distance < bestDistance) {
+                bestDistance = distance
+                best = band
+            }
+        }
+        // Permite tocar cerca del nodo, no hace falta precisión quirúrgica.
+        val maxDistance = with(density) { 26.dp.toPx() }
+        if (best == null || bestDistance > maxDistance) return null
+        return best
+    }
+
+    Column(modifier = modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 10.dp, vertical = 10.dp)
-                .drawWithCache {
-                    if (bands.isEmpty()) {
-                        onDrawBehind {}
-                    } else {
-                        val minF = bands.minOf { it.frequencyHz }.coerceAtLeast(20f)
-                        val maxF = bands.maxOf { it.frequencyHz }.coerceAtLeast(minF * 1.01f)
-                        val spanLog = log10(maxF / minF)
-                        val centerY = size.height / 2f
-                        val dashEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
-
-                        val steps = 90
-                        val path = Path()
-                        val points = ArrayList<Offset>(steps + 1)
-
-                        for (i in 0..steps) {
-                            val fraction = i.toFloat() / steps
-                            val freq = minF * Math.pow((maxF / minF).toDouble(), fraction.toDouble()).toFloat()
-                            var totalGainDb = 0f
-
-                            for (band in bands) {
-                                if (kotlin.math.abs(band.gainDb) >= 0.05f) {
-                                    totalGainDb += calculateBiquadMagnitudeDb(freq, band.frequencyHz, band.gainDb, band.q)
+                .fillMaxWidth()
+                .height(height)
+                .neumorphicConcave(
+                    radius = 18.dp,
+                    shadowColor = colors.neumorphicCavity,
+                    highlightColor = Color(0x0AFFFFFF),
+                    elevation = 6.dp
+                )
+                .background(
+                    Brush.verticalGradient(listOf(colors.neumorphicCavity, colors.background)),
+                    shape
+                )
+        ) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = "Curva de respuesta. Arrastra los nodos para ajustar las bandas."
+                    }
+                    .pointerInput(Unit) {
+                        detectDragGestures(
+                            onDragStart = { offset ->
+                                val plotWidth = size.width - axisLeft - axisRight
+                                val plotHeight = size.height - axisTop - axisBottom
+                                val centerY = axisTop + plotHeight / 2f
+                                val band = nearestBand(
+                                    currentBands, currentSnapshot,
+                                    offset.x, offset.y, plotWidth, plotHeight, centerY
+                                )
+                                draggedBandId = band?.id ?: -1
+                                if (band != null) {
+                                    dragStartY = offset.y
+                                    dragStartGain = band.gainDb
+                                    currentOnSelected(band)
+                                    haptic()
+                                }
+                            },
+                            onDrag = { change, _ ->
+                                change.consume()
+                                val id = draggedBandId
+                                val band = currentBands.firstOrNull { it.id == id }
+                                val plotHeight = size.height - axisTop - axisBottom
+                                if (band != null && plotHeight > 0f) {
+                                    val pxPerDb = plotHeight / (2.3f * rangeDb)
+                                    val gain = (dragStartGain + (dragStartY - change.position.y) / pxPerDb)
+                                        .coerceIn(-rangeDb, rangeDb)
+                                    currentOnGainChange(band.id, gain)
+                                }
+                            },
+                            onDragEnd = { draggedBandId = -1 },
+                            onDragCancel = { draggedBandId = -1 }
+                        )
+                    }
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onDoubleTap = { offset ->
+                                val plotWidth = size.width - axisLeft - axisRight
+                                val plotHeight = size.height - axisTop - axisBottom
+                                val centerY = axisTop + plotHeight / 2f
+                                nearestBand(
+                                    currentBands, currentSnapshot,
+                                    offset.x, offset.y, plotWidth, plotHeight, centerY
+                                )?.let { band ->
+                                    haptic()
+                                    currentOnGainChange(band.id, 0f)
                                 }
                             }
+                        )
+                    }
+                    .drawWithCache {
+                        val plotWidth = size.width - axisLeft - axisRight
+                        val plotHeight = size.height - axisTop - axisBottom
+                        val centerY = axisTop + plotHeight / 2f
+                        val bottomY = axisTop + plotHeight
 
-                            val x = fraction * size.width
-                            val y = centerY - (totalGainDb / gainRangeDb).coerceIn(-1.2f, 1.2f) * (size.height / 2.2f)
-                            val pt = Offset(x, y)
-                            points.add(pt)
-
-                            if (i == 0) {
-                                path.moveTo(x, y)
-                            } else {
-                                val prev = points[i - 1]
-                                val cx = (prev.x + x) / 2f
-                                path.cubicTo(cx, prev.y, cx, y, x, y)
-                            }
+                        val path = Path()
+                        curveDb.forEachIndexed { index, db ->
+                            val x = axisLeft + (index.toFloat() / (curveDb.size - 1)) * plotWidth
+                            val y = yFor(db, plotHeight, centerY)
+                            if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
                         }
-
                         val fill = Path().apply {
                             addPath(path)
-                            lineTo(size.width, size.height)
-                            lineTo(0f, size.height)
+                            lineTo(axisLeft + plotWidth, bottomY)
+                            lineTo(axisLeft, bottomY)
                             close()
                         }
-
+                        val nodes = bands.map { band ->
+                            Offset(
+                                x = xFor(band.frequencyHz, plotWidth),
+                                y = yFor(snapshot.gainAt(band.frequencyHz), plotHeight, centerY)
+                            )
+                        }
                         val fillBrush = Brush.verticalGradient(
-                            listOf(accent.copy(alpha = 0.28f), Color.Transparent)
+                            colors = listOf(accent.copy(alpha = 0.24f), Color.Transparent),
+                            startY = axisTop,
+                            endY = bottomY
                         )
-                        val glowStroke = Stroke(width = 6.dp.toPx(), cap = StrokeCap.Round)
+                        val glowStroke = Stroke(width = 5.dp.toPx(), cap = StrokeCap.Round)
                         val lineStroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
                         val gridStroke = 1.dp.toPx()
-                        val nodeRadius = 2.dp.toPx()
-
-                        val nodes = bands.map { band ->
-                            val cutoff = band.frequencyHz.coerceIn(minF, maxF)
-                            val x = ((log10(cutoff / minF)) / spanLog) * size.width
-                            val y = centerY - (band.gainDb / gainRangeDb).coerceIn(-1f, 1f) * (size.height / 2.2f)
-                            Offset(x, y)
-                        }
+                        val zeroDash = PathEffect.dashPathEffect(floatArrayOf(5f, 6f))
 
                         onDrawBehind {
-                            listOf(0.25f, 0.5f, 0.75f).forEach { fraction ->
-                                val x = fraction * size.width
+                            if (plotWidth <= 0f || plotHeight <= 0f) return@onDrawBehind
+
+                            // 1. Retícula: octavas y niveles en dB.
+                            frequencyTicks.forEach { hz ->
+                                val x = xFor(hz, plotWidth)
                                 drawLine(
-                                    color = colors.textSecondary.copy(alpha = 0.08f),
-                                    start = Offset(x, 0f),
-                                    end = Offset(x, size.height),
+                                    color = colors.textSecondary.copy(alpha = 0.10f),
+                                    start = Offset(x, axisTop),
+                                    end = Offset(x, bottomY),
                                     strokeWidth = gridStroke
                                 )
                             }
+                            dbTicks.forEach { db ->
+                                val y = yFor(db, plotHeight, centerY)
+                                drawLine(
+                                    color = colors.textSecondary.copy(alpha = if (db == 0f) 0.30f else 0.08f),
+                                    start = Offset(axisLeft, y),
+                                    end = Offset(axisLeft + plotWidth, y),
+                                    strokeWidth = gridStroke,
+                                    pathEffect = if (db == 0f) zeroDash else null
+                                )
+                            }
 
-                            drawLine(
-                                color = colors.textSecondary.copy(alpha = 0.20f),
-                                start = Offset(0f, centerY),
-                                end = Offset(size.width, centerY),
-                                strokeWidth = gridStroke,
-                                pathEffect = dashEffect
-                            )
+                            // 2. Analizador en el mismo eje que la curva.
+                            if (spectrum.isNotEmpty()) {
+                                val count = minOf(spectrum.size, bands.size)
+                                for (i in 0 until count) {
+                                    val level = spectrum[i].coerceIn(0f, 1f)
+                                    if (level <= 0.01f) continue
+                                    val center = bands[i].frequencyHz
+                                    val lower = if (i == 0) {
+                                        FrequencyResponse.MIN_HZ
+                                    } else {
+                                        kotlin.math.sqrt(center * bands[i - 1].frequencyHz)
+                                    }
+                                    val upper = if (i == count - 1) {
+                                        FrequencyResponse.MAX_HZ
+                                    } else {
+                                        kotlin.math.sqrt(center * bands[i + 1].frequencyHz)
+                                    }
+                                    val left = xFor(lower, plotWidth)
+                                    val right = xFor(upper, plotWidth)
+                                    val barHeight = level * plotHeight * 0.3f
+                                    drawRect(
+                                        color = accent.copy(alpha = 0.10f + 0.20f * level),
+                                        topLeft = Offset(left + 1f, bottomY - barHeight),
+                                        size = Size((right - left - 2f).coerceAtLeast(1f), barHeight)
+                                    )
+                                }
+                            }
 
+                            // 3. Curva y relleno.
                             drawPath(path = fill, brush = fillBrush)
-                            drawPath(path = path, color = accent.copy(alpha = 0.35f), style = glowStroke)
+                            drawPath(path = path, color = accent.copy(alpha = 0.32f), style = glowStroke)
                             drawPath(path = path, color = accent, style = lineStroke)
 
-                            nodes.forEach { node ->
-                                drawCircle(color = accent, radius = nodeRadius, center = node)
+                            // 4. Nodos arrastrables.
+                            nodes.forEachIndexed { index, node ->
+                                val active = bands.getOrNull(index)?.id == draggedBandId
+                                drawCircle(
+                                    color = if (active) colors.onAccent else colors.background,
+                                    radius = if (active) 7.dp.toPx() else 4.dp.toPx(),
+                                    center = node
+                                )
+                                drawCircle(
+                                    color = accent,
+                                    radius = if (active) 5.dp.toPx() else 2.5.dp.toPx(),
+                                    center = node
+                                )
+                            }
+
+                            // 5. Etiquetas de ejes (Hz / dB) y marcas de 0 dB.
+                            labelPaint.color = colors.textSecondary.toArgb()
+                            labelPaint.textSize = labelSize
+                            labelPaint.textAlign = AndroidPaint.Align.RIGHT
+                            dbTicks.forEach { db ->
+                                val text = when {
+                                    db > 0f -> "+${db.toInt()}"
+                                    else -> db.toInt().toString()
+                                }
+                                drawContext.canvas.nativeCanvas.drawText(
+                                    text,
+                                    axisLeft - 6.dp.toPx(),
+                                    yFor(db, plotHeight, centerY) + labelSize * 0.35f,
+                                    labelPaint
+                                )
+                            }
+                            labelPaint.textAlign = AndroidPaint.Align.CENTER
+                            frequencyTicks.forEach { hz ->
+                                drawContext.canvas.nativeCanvas.drawText(
+                                    formatFrequency(hz),
+                                    xFor(hz, plotWidth),
+                                    size.height - 5.dp.toPx(),
+                                    labelPaint
+                                )
                             }
                         }
                     }
-                }
+            )
+        }
+        bands.firstOrNull { it.id == draggedBandId }?.let { active ->
+            Text(
+                text = "${formatFrequency(active.frequencyHz)} Hz · ${formatGain(active.gainDb)} dB",
+                color = accent,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
+        Text(
+            text = "Hz → · Ganancia en dB · Arrastra un nodo · doble toque = 0 dB",
+            color = colors.textSecondary,
+            fontSize = 10.sp,
+            modifier = Modifier.padding(top = 4.dp)
+        )
+        Text(
+            text = "Curva estática: preamp, bandas, HPF/LPF, shelves y tono. " +
+                "Compresor, puerta, limitador y reverb son dinámicos y no se dibujan.",
+            color = colors.textSecondary,
+            fontSize = 9.sp
         )
     }
 }
 
 /**
  * Respuesta en frecuencia de un Biquad Peaking Filter (fórmula RBJ cookbook en dB).
+ * Delegado al modelo de dominio para que la curva y el motor compartan fórmula.
  */
-fun calculateBiquadMagnitudeDb(f: Float, f0: Float, gainDb: Float, q: Float = 1.41f, fs: Float = 48000f): Float {
-    if (kotlin.math.abs(gainDb) < 0.05f) return 0f
-    val A = Math.pow(10.0, gainDb / 40.0)
-    val w0 = 2.0 * Math.PI * f0 / fs
-    val w = 2.0 * Math.PI * f / fs
-    val alpha = Math.sin(w0) / (2.0 * q)
-    val cosW0 = Math.cos(w0)
-
-    val b0 = 1.0 + alpha * A
-    val b1 = -2.0 * cosW0
-    val b2 = 1.0 - alpha * A
-    val a0 = 1.0 + alpha / A
-    val a1 = -2.0 * cosW0
-    val a2 = 1.0 - alpha / A
-
-    val cosW = Math.cos(w)
-    val cos2W = Math.cos(2.0 * w)
-    val sinW = Math.sin(w)
-    val sin2W = Math.sin(2.0 * w)
-
-    val numReal = (b0 + b1 * cosW + b2 * cos2W) / a0
-    val numImag = (-b1 * sinW - b2 * sin2W) / a0
-    val denReal = (a0 + a1 * cosW + a2 * cos2W) / a0
-    val denImag = (-a1 * sinW - a2 * sin2W) / a0
-
-    val numMagSq = numReal * numReal + numImag * numImag
-    val denMagSq = denReal * denReal + denImag * denImag
-
-    if (denMagSq < 1e-12) return 0f
-    val magSq = numMagSq / denMagSq
-    return (10.0 * Math.log10(Math.max(magSq, 1e-12))).toFloat()
-}
+fun calculateBiquadMagnitudeDb(
+    f: Float,
+    f0: Float,
+    gainDb: Float,
+    q: Float = 3.46f,
+    fs: Float = 48_000f
+): Float = FrequencyResponse.peakingMagnitudeDb(f, f0, gainDb, q, fs)
 
 /**
  * Interruptor táctil estilo Apple iOS / Control Center con Neumorfismo y Cristal:
@@ -1310,11 +1475,21 @@ fun AuraSwitch(
         label = "switchThumb"
     )
 
-    val trackBgColor by animateColorAsState(
-        targetValue = if (checked) accent.copy(alpha = 0.2f) else Color.Transparent,
+    // Pista con el acento a plenitud y pulgar con el color legible calculado
+    // desde el contraste (blanco o negro según la paleta). Nada de pulgar
+    // oscuro sobre cian: funciona igual con las 30 paletas.
+    val trackColor by animateColorAsState(
+        targetValue = if (checked) accent else colors.surfaceElevated,
         animationSpec = tween(durationMillis = 180),
         label = "switchBg"
     )
+    val thumbColor = if (!enabled) {
+        colors.textSecondary
+    } else if (checked) {
+        colors.onAccent
+    } else {
+        colors.textPrimary
+    }
 
     // En el diseño de referencia, los toggles son cóncavos/hundidos (como pistas).
     val interactionModifier = Modifier.neumorphicConcave(
@@ -1329,7 +1504,7 @@ fun AuraSwitch(
             .width(trackWidth)
             .height(trackHeight)
             .then(interactionModifier)
-            .background(colors.background, RoundedCornerShape(999.dp))
+            .background(trackColor, RoundedCornerShape(999.dp))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -1351,16 +1526,14 @@ fun AuraSwitch(
                     shadowColor = colors.neumorphicShadow,
                     elevation = 2.dp
                 )
-                .background(colors.surfaceElevated, CircleShape),
+                .background(thumbColor, CircleShape),
             contentAlignment = Alignment.Center
         ) {
-            if (checked) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .background(accent, CircleShape)
-                )
-            }
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .background(if (checked) accent else colors.background, CircleShape)
+            )
         }
     }
 }

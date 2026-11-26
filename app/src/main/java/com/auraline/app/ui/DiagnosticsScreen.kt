@@ -352,9 +352,9 @@ fun DiagnosticsScreen(
                         shape = RoundedCornerShape(20.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Rounded.Share, contentDescription = "Compartir", tint = Color.Black)
+                        Icon(Icons.Rounded.Share, contentDescription = "Compartir", tint = colors.onAccent)
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Compartir", color = Color.Black, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("Compartir", color = colors.onAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }

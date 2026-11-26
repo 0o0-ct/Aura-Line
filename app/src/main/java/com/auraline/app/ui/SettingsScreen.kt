@@ -492,7 +492,7 @@ fun SettingsScreen(
             ) {
                 Text(
                     text = "Abrir Pantalla de Diagnóstico",
-                    color = Color.Black,
+                    color = colors.onAccent,
                     fontWeight = FontWeight.Bold,
                     fontSize = 12.sp
                 )
@@ -501,7 +501,7 @@ fun SettingsScreen(
 
         Text(
             text = "AuraLine 4.1.0 · ${engine.sampleRateHz} Hz · ${if (engine.globalScope) "procesado global" else "sin cadena activa"}",
-            color = colors.textSecondary.copy(alpha = 0.7f),
+            color = colors.textSecondary,
             fontSize = 11.sp,
             modifier = Modifier.padding(top = 4.dp)
         )
@@ -552,7 +552,7 @@ fun SettingsScreen(
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = palette.accent,
-                        contentColor = Color.Black
+                        contentColor = com.auraline.core.ui.theme.readableOn(palette.accent)
                     )
                 ) {
                     Text("Aplicar", fontWeight = FontWeight.Bold)
