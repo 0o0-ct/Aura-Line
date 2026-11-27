@@ -7,6 +7,7 @@ interface AudioRepository {
     val stateFlow: StateFlow<EqualizerState>
     val settingsFlow: StateFlow<AppSettings>
     val engineStatus: StateFlow<EngineStatus>
+    val outputDevices: StateFlow<List<AudioOutputDevice>>
 
     fun getState(): EqualizerState
     fun getSettings(): AppSettings
@@ -70,6 +71,8 @@ interface AudioRepository {
     fun setNumBands(count: Int)
     fun setAutoStart(enabled: Boolean)
     fun setHapticFeedback(enabled: Boolean)
+    /** Selección persistente del usuario: 0 = salida predeterminada del sistema. */
+    fun setSelectedOutputDevice(deviceId: Int)
 
     /**
      * Comprueba con el micrófono que una banda concreta se mueve y que las lejanas no.

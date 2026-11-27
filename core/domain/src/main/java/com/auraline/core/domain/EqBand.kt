@@ -359,7 +359,13 @@ data class AppSettings(
     val language: String = "system",
     val theme: AppTheme = AppTheme(),
     /** Modo captura (experimental): captura el audio de otras apps y lo procesa con el motor nativo. */
-    val captureMode: Boolean = false
+    val captureMode: Boolean = false,
+    /**
+     * ID estable de [android.media.AudioDeviceInfo] elegido en Ajustes.
+     * 0 = salida predeterminada del sistema. Si el dispositivo ya no está conectado,
+     * la preferencia se conserva y el motor usa el fallback del sistema.
+     */
+    val selectedOutputDeviceId: Int = 0
 )
 
 /**

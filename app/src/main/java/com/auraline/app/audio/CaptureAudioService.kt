@@ -49,7 +49,16 @@ class CaptureAudioService : Service() {
             return START_NOT_STICKY
         }
 
-        startForeground(NOTIFICATION_ID, buildNotification("Modo captura activo"))
+        val notification = buildNotification("Modo captura activo")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
 
         val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, android.app.Activity.RESULT_CANCELED)
             ?: android.app.Activity.RESULT_CANCELED
@@ -63,6 +72,14 @@ class CaptureAudioService : Service() {
         if (data != null && resultCode == android.app.Activity.RESULT_OK) {
             val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             mediaProjection = mpm.getMediaProjection(resultCode, data)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                mediaProjection?.registerCallback(object : MediaProjection.Callback() {
+                    override fun onStop() {
+                        stopCapture()
+                        stopSelf()
+                    }
+                }, android.os.Handler(android.os.Looper.getMainLooper()))
+            }
             startCapture()
         } else {
             stopSelf()
@@ -109,12 +126,12 @@ class CaptureAudioService : Service() {
 
         val rec = recordBuilder.build()
 
+        val repo = AuraLineModule.repository(this)
+        NativeEngineBridge.initialize(this)
         NativeEngine.init(sampleRate)
-        // Un único camino de escritura: el motor nativo recibe el estado completo desde
-        // AudioParams (AudioRepository). Sin valores hardcodeados por aquí.
-        NativeEngineBridge.syncState(
-            AuraLineModule.repository(this).getState().copy(motorEnabled = true)
-        )
+        NativeEngineBridge.setOutputDevice(repo.getSettings().selectedOutputDeviceId)
+        NativeEngineBridge.syncState(repo.getState().copy(motorEnabled = true, bypass = false))
+        NativeEngineBridge.setGeneratorMode(GeneratorMode.OFF)
 
         audioRecord = rec
         rec.startRecording()
@@ -129,8 +146,8 @@ class CaptureAudioService : Service() {
                     for (i in 0 until read) {
                         floatBuf[i] = shortBuf[i] / 32768f
                     }
-                    val frames = read / 2
-                    NativeEngine.writeInputPcm(floatBuf, 0, frames)
+                    // writeInputPcm espera muestras intercaladas (L,R,L,R...), no frames.
+                    NativeEngine.writeInputPcm(floatBuf, 0, read)
                 }
             }
         }.apply { name = "auraline-capture"; start() }

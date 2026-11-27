@@ -82,15 +82,20 @@ fun SettingsScreen(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            val dataIntent = result.data
             val intent = Intent(context, com.auraline.app.audio.CaptureAudioService::class.java).apply {
                 putExtra(com.auraline.app.audio.CaptureAudioService.EXTRA_RESULT_CODE, result.resultCode)
-                putExtra(com.auraline.app.audio.CaptureAudioService.EXTRA_DATA, result.data)
+                putExtra(com.auraline.app.audio.CaptureAudioService.EXTRA_DATA, dataIntent)
             }
             ContextCompat.startForegroundService(context, intent)
+            viewModel.setCaptureMode(true)
+        } else {
+            viewModel.setCaptureMode(false)
         }
     }
     val settings by viewModel.settings.collectAsState()
     val engine by viewModel.engine.collectAsState()
+    val outputDevices by viewModel.outputDevices.collectAsState()
     val checking by viewModel.checking.collectAsState()
     val checkResult by viewModel.checkResult.collectAsState()
 
@@ -224,13 +229,74 @@ fun SettingsScreen(
                 title = stringResource(R.string.st_capture_title),
                 subtitle = stringResource(R.string.st_capture_desc),
                 checked = settings.captureMode,
-                onCheckedChange = { viewModel.setCaptureMode(it) }
+                onCheckedChange = { enabled ->
+                    if (enabled) {
+                        val mgr = mediaProjectionManager
+                        if (mgr != null) {
+                            captureLauncher.launch(mgr.createScreenCaptureIntent())
+                        }
+                    } else {
+                        context.stopService(Intent(context, com.auraline.app.audio.CaptureAudioService::class.java))
+                        viewModel.setCaptureMode(false)
+                    }
+                }
             )
-            if (settings.captureMode) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = stringResource(R.string.st_capture_warning),
+                color = colors.warning,
+                fontSize = 11.sp
+            )
+        }
+
+        // Salida de audio
+        AuraCard(modifier = Modifier.fillMaxWidth()) {
+            SectionTitle(text = "Salida de audio")
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Elige la salida para el motor propio de AuraLine. Las apps externas siguen la ruta del sistema; aquí se muestra si la ruta activa está confirmada por reproducción o es una estimación.",
+                color = colors.textSecondary,
+                fontSize = 12.sp
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+
+            OutputDeviceRow(
+                title = "Predeterminada del sistema",
+                subtitle = if (engine.outputRouteConfirmed) "Ruta activa confirmada: ${engine.routeLabel}" else "Ruta activa estimada: ${engine.routeLabel}",
+                selected = settings.selectedOutputDeviceId == 0,
+                active = settings.selectedOutputDeviceId == 0 && engine.outputRouteConfirmed,
+                onClick = { viewModel.setSelectedOutputDevice(0) }
+            )
+
+            outputDevices.forEach { device ->
+                Spacer(modifier = Modifier.height(8.dp))
+                OutputDeviceRow(
+                    title = device.displayName,
+                    subtitle = buildString {
+                        append(device.typeLabel)
+                        if (device.isActiveRoute) append(" · ruta activa confirmada")
+                        if (device.isSelected) append(" · seleccionada")
+                    },
+                    selected = device.isSelected,
+                    active = device.isActiveRoute,
+                    onClick = { viewModel.setSelectedOutputDevice(device.id) }
+                )
+            }
+
+            if (settings.selectedOutputDeviceId != 0 && outputDevices.none { it.id == settings.selectedOutputDeviceId }) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = stringResource(R.string.st_capture_warning),
+                    text = "La salida guardada no está conectada. AuraLine conservará la preferencia y usará la salida predeterminada hasta que se reconecte.",
                     color = colors.warning,
+                    fontSize = 11.sp
+                )
+            }
+
+            if (engine.outputSelectionMessage.isNotBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = engine.outputSelectionMessage,
+                    color = if (engine.outputSelectionApplied) colors.textSecondary else colors.warning,
                     fontSize = 11.sp
                 )
             }
@@ -282,11 +348,11 @@ fun SettingsScreen(
         AuraCard(modifier = Modifier.fillMaxWidth()) {
             SectionTitle(
                 text = stringResource(R.string.set_check_title),
-                trailing = engine.route.label
+                trailing = engine.routeLabel
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = stringResource(R.string.eq_engine_route, engine.route.label),
+                text = stringResource(R.string.eq_engine_route, engine.routeLabel),
                 color = colors.textPrimary,
                 fontSize = 13.sp
             )
@@ -543,6 +609,49 @@ fun SettingSwitch(
         )
     }
 
+}
+
+@Composable
+private fun OutputDeviceRow(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    active: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = AuraTheme.colors
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(if (selected) colors.accent.copy(alpha = 0.10f) else colors.surfaceElevated.copy(alpha = 0.35f))
+            .border(
+                width = if (selected) 1.dp else 0.5.dp,
+                color = if (selected) colors.accent.copy(alpha = 0.55f) else colors.outline.copy(alpha = 0.25f),
+                shape = shape
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            Text(text = subtitle, color = colors.textSecondary, fontSize = 11.sp)
+        }
+        if (active) {
+            StatusPill(text = "Activa", color = colors.positive)
+            Spacer(modifier = Modifier.width(8.dp))
+        }
+        Box(
+            modifier = Modifier
+                .size(18.dp)
+                .border(1.5.dp, if (selected) colors.accent else colors.outline, CircleShape)
+                .padding(3.dp)
+        ) {
+            if (selected) Box(Modifier.fillMaxSize().background(colors.accent, CircleShape))
+        }
+    }
 }
 
 @Composable

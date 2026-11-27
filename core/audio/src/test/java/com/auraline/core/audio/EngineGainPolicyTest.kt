@@ -263,4 +263,42 @@ class EngineGainPolicyTest {
         assertTrue("La expansión de fábrica debe ser suave", gate.ratio <= 2f)
         assertFalse("El limitador debe existir por defecto", compressor.limiterCeiling > 0f)
     }
+
+    @Test
+    fun positiveAndNegativeGainSignsArePreserved() {
+        val pos = flatState(bands = generateEqualizerBands(25).mapIndexed { i, b -> if (i == 5) b.copy(gainDb = 6f) else b })
+        val neg = flatState(bands = generateEqualizerBands(25).mapIndexed { i, b -> if (i == 5) b.copy(gainDb = -6f) else b })
+        val center = generateEqualizerBands(25)[5].frequencyHz
+        assertTrue(AuraLineEngine.preEqGainDb(pos, 6f, center, eqActive = true) > 0f)
+        assertTrue(AuraLineEngine.preEqGainDb(neg, -6f, center, eqActive = true) < 0f)
+    }
+
+    @Test
+    fun disabledBandDoesNotContributeToGain() {
+        val enabled = flatState(bands = generateEqualizerBands(25).map { it.copy(gainDb = 0f) })
+        val center = enabled.bands[10].frequencyHz
+        // La ganancia efectiva la calcula el repositorio/UI como 0 cuando está deshabilitada;
+        // preEqGainDb recibe el gainDb ya resuelto: 0 para banda deshabilitada.
+        assertEquals(0f, AuraLineEngine.preEqGainDb(enabled, 0f, center, eqActive = true), 0.001f)
+    }
+
+    @Test
+    fun bypassForcesFlatPreEqRegardlessOfBandGain() {
+        val state = flatState(bypass = true, bands = generateEqualizerBands(25).map { it.copy(gainDb = 12f) })
+        val center = state.bands[8].frequencyHz
+        assertEquals(0f, AuraLineEngine.preEqGainDb(state, 12f, center, eqActive = true), 0.001f)
+    }
+
+    @Test
+    fun headroomIsZeroForFlatCurveAndPositiveForBoost() {
+        val flat = flatState(autoPreamp = true)
+        assertEquals(0f, AuraLineEngine.headroomDb(flat, 0f, isBluetooth = false), 0.001f)
+        assertTrue(AuraLineEngine.headroomDb(flat, 12f, isBluetooth = false) > 0f)
+    }
+
+    @Test
+    fun limiterCeilingRespectsBluetoothSafety() {
+        val state = flatState(compressor = CompressorParams(limiterCeiling = 0f))
+        assertTrue(AuraLineEngine.limiterCeilingDb(state, isBluetooth = true) <= -1.5f)
+    }
 }

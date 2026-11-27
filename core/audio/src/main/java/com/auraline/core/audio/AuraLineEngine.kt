@@ -1,9 +1,11 @@
 package com.auraline.core.audio
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
 import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.EnvironmentalReverb
 import android.media.audiofx.Equalizer
@@ -12,6 +14,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import com.auraline.core.domain.AudioOutputDevice
 import com.auraline.core.domain.AudioProcessingState
 import com.auraline.core.domain.AudioRoute
 import com.auraline.core.domain.AudioSession
@@ -19,6 +22,10 @@ import com.auraline.core.domain.EffectStage
 import com.auraline.core.domain.EngineStatus
 import com.auraline.core.domain.EqualizerState
 import com.auraline.core.domain.generateEqualizerBands
+import com.auraline.core.domain.resolveOutputFallback
+import com.auraline.core.domain.resolveSelectedOutputDevice
+import com.auraline.core.domain.sortedForDisplay
+import com.auraline.core.domain.withSelectionState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -126,6 +133,15 @@ object AuraLineEngine {
     private var builtBandCount = 0
     private val scheduled = java.util.concurrent.atomic.AtomicBoolean(false)
 
+    @Volatile
+    private var selectedOutputDeviceId: Int = 0
+
+    @Volatile
+    private var activeMediaDeviceId: Int? = null
+
+    @Volatile
+    private var activeMediaConfirmed: Boolean = false
+
     fun initialize(context: Context) {
         if (appContext != null) return
         val app = context.applicationContext
@@ -173,60 +189,91 @@ object AuraLineEngine {
         runCatching { latch.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS) }
     }
 
+    fun setSelectedOutputDevice(deviceId: Int) {
+        selectedOutputDeviceId = deviceId
+        executor.execute {
+            Log.i(TAG, "Salida seleccionada: ${if (deviceId == 0) "predeterminada del sistema" else deviceId}")
+            publish()
+        }
+    }
+
+    fun getOutputDevices(): List<AudioOutputDevice> {
+        val manager = appContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            ?: return emptyList()
+        val activeId = resolveActiveMediaOutputId(manager)
+        return manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            .filter { it.isSink }
+            .map { device ->
+                AudioOutputDevice(
+                    id = device.id,
+                    name = deviceDisplayName(device),
+                    typeLabel = deviceTypeLabel(device.type),
+                    route = routeOf(device),
+                    isActiveRoute = activeId != null && device.id == activeId,
+                    isSelected = selectedOutputDeviceId != 0 && device.id == selectedOutputDeviceId
+                )
+            }
+            .sortedForDisplay()
+    }
+
     fun onSessionOpened(sessionId: Int, packageName: String? = null) {
         if (sessionId == GLOBAL_SESSION) return
         executor.execute {
-            if (!desired.motorEnabled) return@execute
             val node = sessionMap.getOrPut(sessionId) { SessionNode(sessionId, packageName) }
-            if (packageName != null) {
-                node.packageName = packageName
+            if (packageName != null) node.packageName = packageName
+            Log.i(TAG, "Sesión detectada: id=$sessionId pkg=${packageName ?: "desconocido"} motor=${desired.motorEnabled}")
+
+            if (!desired.motorEnabled) {
+                node.errorMessage = "Sesión detectada; el motor está apagado"
+                publish()
+                return@execute
             }
 
-            // Una pista nueva puede haber soltado la cadena global: se reaplica.
-            if (processing != null || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
-                applyEngine(desired)
-            }
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                // DynamicsProcessing por sesión: es el camino fiable en Android 9+.
-                try {
-                    if (node.dynamicsProcessing == null) {
-                        node.dynamicsProcessing = createDynamicsProcessing(desired, sessionId)
-                    }
-                    node.dynamicsProcessing?.let { dp ->
-                        dp.enabled = true
-                        applyToDynamicsProcessing(dp, desired)
-                        node.hasControl = effectAlive(dp)
-                    }
-                    Log.i(TAG, "Sesión $sessionId ($packageName) enganchada con DynamicsProcessing (prioridad $EFFECT_PRIORITY)")
-                } catch (error: Throwable) {
-                    node.errorMessage = "DP sesión $sessionId: ${error.message}"
-                    Log.w(TAG, node.errorMessage!!)
-                }
-            } else {
-                try {
-                    if (node.fallbackEq == null) {
-                        node.fallbackEq = Equalizer(EFFECT_PRIORITY, sessionId)
-                    }
-                    node.fallbackEq?.let { eq ->
-                        eq.enabled = true
-                        applyToEqualizer(eq, desired)
-                        node.hasControl = effectAlive(eq)
-                    }
-                    Log.i(TAG, "Sesión $sessionId ($packageName) enganchada con Equalizer")
-                } catch (error: Throwable) {
-                    node.errorMessage = "Equalizer sesión $sessionId: ${error.message}"
-                    Log.w(TAG, node.errorMessage!!)
-                }
-            }
-
-            updateSessionAuxEffects(node, desired)
-            // La caché LRU puede desalojar la única sesión controlada: primero se recorta y
-            // después se decide si la cadena global debe seguir suspendida.
+            applyEngine(desired)
+            attachSessionNode(node, desired)
             trimSessionCache()
             syncGlobalSuppression()
             publish()
         }
+    }
+
+    /** Acopla una sesión ya conocida al motor actual. Llamar desde el hilo del motor. */
+    private fun attachSessionNode(node: SessionNode, state: EqualizerState) {
+        node.errorMessage = null
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                if (node.dynamicsProcessing == null) {
+                    node.dynamicsProcessing = createDynamicsProcessing(state, node.sessionId)
+                }
+                node.dynamicsProcessing?.let { dp ->
+                    dp.enabled = true
+                    applyToDynamicsProcessing(dp, state)
+                    node.hasControl = effectAlive(dp)
+                }
+                Log.i(TAG, "Sesión ${node.sessionId} (${node.packageName ?: "desconocido"}) enganchada con DynamicsProcessing (prioridad $EFFECT_PRIORITY, control=${node.hasControl})")
+            } catch (error: Throwable) {
+                node.errorMessage = "DP sesión ${node.sessionId}: ${error.message}"
+                Log.w(TAG, node.errorMessage!!)
+            }
+        } else {
+            try {
+                if (node.fallbackEq == null) {
+                    node.fallbackEq = Equalizer(EFFECT_PRIORITY, node.sessionId)
+                }
+                node.fallbackEq?.let { eq ->
+                    eq.enabled = true
+                    applyToEqualizer(eq, state)
+                    node.hasControl = effectAlive(eq)
+                }
+                Log.i(TAG, "Sesión ${node.sessionId} (${node.packageName ?: "desconocido"}) enganchada con Equalizer (control=${node.hasControl})")
+            } catch (error: Throwable) {
+                node.errorMessage = "Equalizer sesión ${node.sessionId}: ${error.message}"
+                Log.w(TAG, node.errorMessage!!)
+            }
+        }
+
+        updateSessionAuxEffects(node, state)
     }
 
     fun onSessionClosed(sessionId: Int) {
@@ -316,21 +363,26 @@ object AuraLineEngine {
 
         // Sincronizar de forma atómica a todas las sesiones de reproductores activos
         sessionMap.values.forEach { node ->
-            node.dynamicsProcessing?.let { dp ->
-                runCatching {
-                    dp.enabled = true
-                    applyToDynamicsProcessing(dp, state)
-                    node.hasControl = effectAlive(dp)
-                }.onFailure { Log.w(TAG, "Reaplicar DP en sesión ${node.sessionId}: ${it.message}") }
+            val hasNodeEffect = node.dynamicsProcessing != null || node.fallbackEq != null
+            if (!hasNodeEffect) {
+                attachSessionNode(node, state)
+            } else {
+                node.dynamicsProcessing?.let { dp ->
+                    runCatching {
+                        dp.enabled = true
+                        applyToDynamicsProcessing(dp, state)
+                        node.hasControl = effectAlive(dp)
+                    }.onFailure { Log.w(TAG, "Reaplicar DP en sesión ${node.sessionId}: ${it.message}") }
+                }
+                node.fallbackEq?.let { eq ->
+                    runCatching {
+                        eq.enabled = true
+                        applyToEqualizer(eq, state)
+                        node.hasControl = effectAlive(eq)
+                    }.onFailure { Log.w(TAG, "Reaplicar EQ en sesión ${node.sessionId}: ${it.message}") }
+                }
+                updateSessionAuxEffects(node, state)
             }
-            node.fallbackEq?.let { eq ->
-                runCatching {
-                    eq.enabled = true
-                    applyToEqualizer(eq, state)
-                    node.hasControl = effectAlive(eq)
-                }.onFailure { Log.w(TAG, "Reaplicar EQ en sesión ${node.sessionId}: ${it.message}") }
-            }
-            updateSessionAuxEffects(node, state)
         }
         syncGlobalSuppression()
     }
@@ -800,10 +852,13 @@ object AuraLineEngine {
         reverb = null
         runCatching { virtualizer?.enabled = false; virtualizer?.release() }
         virtualizer = null
-        // Las cadenas por sesión también pertenecen al motor: apagarlo debe silenciarlas,
-        // no sólo la cadena global.
-        sessionMap.values.forEach { it.release() }
-        sessionMap.clear()
+        // Liberar efectos de sesión, pero conservar los IDs detectados para poder
+        // reacoplarlos si el usuario enciende el motor antes de que el reproductor
+        // vuelva a anunciar la sesión.
+        sessionMap.values.forEach { node ->
+            node.release()
+            node.hasControl = false
+        }
         globalSuppressed = false
         lastError = null
     }
@@ -1003,18 +1058,53 @@ object AuraLineEngine {
     private fun publish() {
         val app = appContext
         val manager = app?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        val device = manager?.let { pickOutput(it) }
-        val route = manager?.let { currentRoute(it) } ?: AudioRoute.UNKNOWN
+        val activeOutput = manager?.let { resolveActiveOutput(it) }
+        val device = activeOutput?.device
+        val route = device?.let(::routeOf) ?: AudioRoute.UNKNOWN
+        val routeConfirmed = activeOutput?.confirmed == true
+        activeMediaDeviceId = if (routeConfirmed) device?.id else null
+        activeMediaConfirmed = routeConfirmed
         val sampleRate = manager?.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull() ?: 48000
 
-        val stages = mutableListOf<EffectStage>()
-        val hasActivePlayerSession = sessionMap.values.any { it.hasControl && (it.dynamicsProcessing?.enabled == true || it.fallbackEq?.enabled == true) }
-        val globalDpActive = processing != null && effectAlive(processing)
-        val globalEqActive = fallbackEq != null && effectAlive(fallbackEq)
+        val connectedOutputs = manager?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            ?.filter { it.isSink }
+            ?.map { AudioOutputDevice(it.id, deviceDisplayName(it), deviceTypeLabel(it.type), routeOf(it)) }
+            ?.sortedForDisplay()
+            .orEmpty()
+        val selectedDevice = resolveSelectedOutputDevice(connectedOutputs, selectedOutputDeviceId)
+        val outputApplied = selectedOutputDeviceId == 0 || selectedDevice != null
+        val outputSelectionMessage = when {
+            selectedOutputDeviceId == 0 -> "Salida predeterminada del sistema."
+            selectedDevice != null -> "Salida seleccionada: ${selectedDevice.displayName}. ${outputRoutingCapabilityNote(selectedDevice, route, routeConfirmed)}"
+            else -> "La salida seleccionada ya no está conectada. Se usa la salida predeterminada hasta que vuelva a estar disponible."
+        }
 
-        if (globalDpActive || hasActivePlayerSession) {
-            stages.add(EffectStage("DynamicsProcessing", true, "Motor principal activo"))
-            stages.add(EffectStage("PreEQ", desired.modules.equalizer && !desired.bypass, "${builtBandCount} bandas"))
+        val globalDpCreated = processing != null
+        val globalDpEnabled = runCatching { processing?.enabled == true }.getOrDefault(false)
+        val globalDpControlled = runCatching { processing?.hasControl() == true }.getOrDefault(false)
+        val globalDpActive = globalDpCreated && globalDpEnabled && globalDpControlled
+        val globalEqCreated = fallbackEq != null
+        val globalEqEnabled = runCatching { fallbackEq?.enabled == true }.getOrDefault(false)
+        val globalEqControlled = runCatching { fallbackEq?.hasControl() == true }.getOrDefault(false)
+        val globalEqActive = globalEqCreated && globalEqEnabled && globalEqControlled
+
+        val controlledSessionNodes = sessionMap.values.filter { node ->
+            node.hasControl && ((node.dynamicsProcessing?.enabled == true) || (node.fallbackEq?.enabled == true))
+        }
+        val hasControlledSession = controlledSessionNodes.isNotEmpty()
+        val sessionDetected = sessionMap.isNotEmpty()
+        val playerIdentified = sessionMap.values.any { !it.packageName.isNullOrBlank() }
+
+        val mediaPlaying = routeConfirmed && hasActiveMediaPlayback(manager)
+        val processingConfirmed = hasControlledSession && mediaPlaying
+        val effectCreated = globalDpCreated || globalEqCreated || sessionMap.values.any { it.dynamicsProcessing != null || it.fallbackEq != null }
+        val effectEnabled = globalDpEnabled || globalEqEnabled || sessionMap.values.any { it.dynamicsProcessing?.enabled == true || it.fallbackEq?.enabled == true }
+        val effectHasControl = globalDpControlled || globalEqControlled || hasControlledSession
+
+        val stages = mutableListOf<EffectStage>()
+        if (globalDpActive || hasControlledSession) {
+            stages.add(EffectStage("DynamicsProcessing", true, if (hasControlledSession) "Cadena por sesión activa" else "Cadena global creada"))
+            stages.add(EffectStage("PreEQ", desired.modules.equalizer && !desired.bypass, "${builtBandCount.coerceAtLeast(desired.numBands)} bandas"))
             stages.add(
                 EffectStage(
                     "Filtros auxiliares",
@@ -1028,75 +1118,125 @@ object AuraLineEngine {
             stages.add(EffectStage("Limitador", desired.modules.limiter && !desired.bypass, "True-Peak Limiter"))
         } else if (globalEqActive) {
             stages.add(EffectStage("Equalizer", true, "Modo compatibilidad"))
+        } else if (effectCreated) {
+            stages.add(EffectStage("DynamicsProcessing", false, "Efecto creado sin control confirmado"))
         }
 
         val reverbActive = (reverb != null && effectAlive(reverb)) || sessionMap.values.any { it.reverb != null && effectAlive(it.reverb) }
-        if (reverbActive) {
-            stages.add(EffectStage("Reverb", true, "Reverberación activa"))
-        }
+        if (reverbActive) stages.add(EffectStage("Reverb", true, "Reverberación activa"))
         val virtualizerActive = (virtualizer != null && effectAlive(virtualizer)) || sessionMap.values.any { it.virtualizer != null && effectAlive(it.virtualizer) }
-        if (virtualizerActive) {
-            stages.add(EffectStage("Virtualizer", true, "Expansión estéreo"))
-        }
+        if (virtualizerActive) stages.add(EffectStage("Virtualizer", true, "Expansión estéreo"))
 
         val sessions = sessionMap.values.map { node ->
-            val ownerLabel = node.packageName?.let { pkg ->
-                when {
-                    pkg.contains("spotify", ignoreCase = true) -> "Spotify"
-                    pkg.contains("youtube", ignoreCase = true) -> "YouTube Music"
-                    pkg.contains("poweramp", ignoreCase = true) -> "Poweramp"
-                    pkg.contains("deezer", ignoreCase = true) -> "Deezer"
-                    pkg.contains("vlc", ignoreCase = true) -> "VLC"
-                    pkg.contains("musicolet", ignoreCase = true) -> "Musicolet"
-                    else -> pkg.substringAfterLast('.')
-                }
-            } ?: "Sesión ${node.sessionId}"
+            val ownerLabel = node.packageName?.let(::friendlyPackageName) ?: "Sesión ${node.sessionId}"
             AudioSession(id = node.sessionId, owner = ownerLabel, global = false)
         }
+        val activePkg = sessionMap.values.firstOrNull { !it.packageName.isNullOrBlank() }?.packageName
 
-        // Determinar estado verídico de procesamiento para la UI
         val processingState: AudioProcessingState
         val stateDescription: String
-        val activePkg = sessionMap.values.firstOrNull()?.packageName
+        val confirmationNote: String
 
         if (!desired.motorEnabled) {
             processingState = AudioProcessingState.AVAILABLE_NO_SESSION
             stateDescription = "El motor de audio está apagado. Enciéndelo en la barra superior."
-        } else if (hasActivePlayerSession) {
+            confirmationNote = "Sin motor activo no hay procesamiento."
+        } else if (processingConfirmed) {
             val primary = sessions.first()
             processingState = AudioProcessingState.PROCESSING_AUDIO
-            stateDescription = "Procesando audio en tiempo real: ${primary.owner} (Sesión ${primary.id}) hacia ${route.label}."
-        } else if (globalDpActive) {
+            stateDescription = "Sesión controlada: ${primary.owner} (Sesión ${primary.id}) hacia ${routeLabel(route, routeConfirmed)}. Confirmación por API: no es prueba acústica."
+            confirmationNote = "Confirmado por sesión + control de efecto + reproducción media activa."
+        } else if (hasControlledSession) {
+            val primary = sessions.first()
+            processingState = AudioProcessingState.SESSION_CONTROLLED
+            stateDescription = "Sesión detectada y controlada: ${primary.owner} (Sesión ${primary.id}). No se confirma audio reproduciéndose ahora."
+            confirmationNote = "Efecto creado/habilitado/con control, pero sin reproducción media activa confirmada."
+        } else if (sessionDetected) {
+            processingState = AudioProcessingState.AVAILABLE_NO_SESSION
+            stateDescription = "Sesión detectada${if (playerIdentified) " (${friendlyPackageName(activePkg ?: "")})" else ""}, pero el efecto no tiene control confirmado."
+            confirmationNote = "Detección de sesión no equivale a procesamiento confirmado."
+        } else if (globalDpActive || globalEqActive) {
             val isSamsung = Build.MANUFACTURER.contains("samsung", ignoreCase = true)
-            if (isSamsung) {
-                processingState = AudioProcessingState.AVAILABLE_NO_SESSION
-                stateDescription = "Motor en sesión global. En One UI (Samsung), reproductores externos requieren activar 'Ecualizador' en sus ajustes para procesar audio en auriculares."
+            processingState = if (isSamsung) AudioProcessingState.LIMITED_COMPATIBILITY else AudioProcessingState.AVAILABLE_NO_SESSION
+            stateDescription = if (isSamsung) {
+                "Efecto global creado en Samsung/One UI. Puede no afectar a reproductores externos hasta que abran una sesión compatible."
             } else {
-                processingState = AudioProcessingState.PROCESSING_AUDIO
-                stateDescription = "Procesando mezcla global del sistema hacia ${route.label}."
+                "Efecto global creado. Sin sesión de reproductor externa detectada; el procesamiento externo no está confirmado."
             }
+            confirmationNote = "Efecto global creado/enabled; no se muestra como procesamiento externo confirmado."
         } else if (lastError != null) {
             processingState = AudioProcessingState.PROCESSING_ERROR
             stateDescription = "Error de procesamiento: $lastError"
+            confirmationNote = "Hay un error reportado por la cadena de audio."
         } else {
             processingState = AudioProcessingState.AVAILABLE_NO_SESSION
             stateDescription = "Motor preparado. Esperando sesión de audio de un reproductor compatible."
+            confirmationNote = "Sin sesión detectada."
         }
 
         _status.value = EngineStatus(
-            running = (processing != null && effectAlive(processing)) || (fallbackEq != null && effectAlive(fallbackEq)) || hasActivePlayerSession,
-            globalScope = true,
+            running = desired.motorEnabled,
+            globalScope = desired.motorEnabled && !hasControlledSession,
             route = route,
             sampleRateHz = sampleRate,
-            outputName = device?.productName?.toString() ?: device?.address?.toString(),
+            outputName = device?.let(::deviceDisplayName),
             channels = 2,
             stages = stages,
             sessions = sessions,
             processingState = processingState,
             stateDescription = stateDescription,
             activePackageName = activePkg,
-            lastError = lastError
+            lastError = lastError,
+            outputRouteConfirmed = routeConfirmed,
+            activeOutputDeviceId = if (routeConfirmed) device?.id else null,
+            selectedOutputDeviceId = selectedOutputDeviceId,
+            selectedOutputDeviceName = selectedDevice?.displayName ?: if (selectedOutputDeviceId == 0) "Predeterminada del sistema" else null,
+            outputSelectionApplied = outputApplied,
+            outputSelectionMessage = outputSelectionMessage,
+            effectCreated = effectCreated,
+            effectEnabled = effectEnabled,
+            effectHasControl = effectHasControl,
+            sessionDetected = sessionDetected,
+            playerIdentified = playerIdentified,
+            processingConfirmed = processingConfirmed,
+            confirmationNote = confirmationNote
         )
+    }
+
+    private fun routeLabel(route: AudioRoute, confirmed: Boolean): String =
+        if (confirmed) route.label else "${route.label} (estimada)"
+
+    private fun friendlyPackageName(pkg: String): String = when {
+        pkg.contains("spotify", ignoreCase = true) -> "Spotify"
+        pkg.contains("youtube.music", ignoreCase = true) || pkg.contains("youtube", ignoreCase = true) -> "YouTube Music"
+        pkg.contains("poweramp", ignoreCase = true) -> "Poweramp"
+        pkg.contains("deezer", ignoreCase = true) -> "Deezer"
+        pkg.contains("vlc", ignoreCase = true) -> "VLC"
+        pkg.contains("musicolet", ignoreCase = true) -> "Musicolet"
+        pkg.isBlank() -> "Reproductor"
+        else -> pkg.substringAfterLast('.')
+    }
+
+    private fun hasActiveMediaPlayback(manager: AudioManager?): Boolean {
+        if (manager == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        return runCatching {
+            manager.activePlaybackConfigurations.any { config ->
+                config.audioAttributes?.usage == AudioAttributes.USAGE_MEDIA && !config.isMuted
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun outputRoutingCapabilityNote(
+        selected: AudioOutputDevice,
+        activeRoute: AudioRoute,
+        routeConfirmed: Boolean
+    ): String {
+        val routeNote = if (routeConfirmed) "Ruta activa confirmada: ${activeRoute.label}." else "Ruta activa no confirmada por reproducción."
+        return when (selected.route) {
+            AudioRoute.BLUETOOTH, AudioRoute.USB, AudioRoute.WIRED_HEADSET, AudioRoute.SPEAKER ->
+                "Se aplicará al motor nativo/Oboe cuando esté disponible. $routeNote"
+            AudioRoute.UNKNOWN -> routeNote
+        }
     }
 
     private fun registerDeviceCallback(context: Context) {
@@ -1149,42 +1289,75 @@ object AuraLineEngine {
                type == 23    // AudioDeviceInfo.TYPE_HEARING_AID (API 28+)
     }
 
-    /** Dispositivo que está sonando ahora mismo, con soporte completo para A2DP y LE Audio. */
-    private fun pickOutput(manager: AudioManager): AudioDeviceInfo? {
-        val devices = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-        val priority = listOf(
-            AudioDeviceInfo.TYPE_USB_HEADSET,
-            AudioDeviceInfo.TYPE_USB_DEVICE,
-            26, // TYPE_BLE_HEADSET
-            27, // TYPE_BLE_SPEAKER
-            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
-            AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
-            23, // TYPE_HEARING_AID
-            30, // TYPE_BLE_BROADCAST
-            AudioDeviceInfo.TYPE_WIRED_HEADSET,
-            AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-        )
-        return priority.firstNotNullOfOrNull { type -> devices.firstOrNull { it.type == type } }
+    private fun deviceDisplayName(device: AudioDeviceInfo): String {
+        val raw = device.productName?.toString()?.trim().orEmpty()
+        if (raw.isNotEmpty()) return raw
+        return deviceTypeLabel(device.type)
     }
+
+    private fun deviceTypeLabel(type: Int): String = when {
+        type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "Altavoz del teléfono"
+        type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || type == AudioDeviceInfo.TYPE_WIRED_HEADSET -> "Auriculares con cable"
+        type == AudioDeviceInfo.TYPE_USB_HEADSET || type == AudioDeviceInfo.TYPE_USB_DEVICE -> "Audio USB"
+        type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "Bluetooth A2DP"
+        type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "Bluetooth SCO"
+        type == 26 -> "Bluetooth LE"
+        type == 27 -> "Altavoz Bluetooth LE"
+        type == 30 -> "Difusión Bluetooth LE"
+        type == 23 -> "Audífono"
+        type == AudioDeviceInfo.TYPE_HDMI || type == AudioDeviceInfo.TYPE_HDMI_ARC || type == AudioDeviceInfo.TYPE_HDMI_EARC -> "HDMI"
+        else -> "Salida de audio"
+    }
+
+    private data class ActiveOutput(val device: AudioDeviceInfo?, val confirmed: Boolean)
+
+    /**
+     * Ruta activa real solo cuando Android expone una reproducción media activa con dispositivo.
+     * Si no hay confirmación, se devuelve una estimación etiquetada como no confirmada.
+     */
+    private fun resolveActiveOutput(manager: AudioManager): ActiveOutput {
+        resolveActiveMediaOutputId(manager)?.let { id ->
+            val device = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.id == id }
+            if (device != null) return ActiveOutput(device, true)
+        }
+        val fallback = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            .filter { it.isSink }
+            .sortedWith(compareByDescending<AudioDeviceInfo> { routePriority(it) }.thenBy { it.id })
+            .firstOrNull()
+        return ActiveOutput(fallback, false)
+    }
+
+    private fun routePriority(device: AudioDeviceInfo): Int = when {
+        isBluetoothType(device.type) -> 5
+        device.type == AudioDeviceInfo.TYPE_USB_HEADSET || device.type == AudioDeviceInfo.TYPE_USB_DEVICE -> 4
+        device.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || device.type == AudioDeviceInfo.TYPE_WIRED_HEADSET -> 3
+        device.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> 2
+        else -> 1
+    }
+
+    private fun resolveActiveMediaOutputId(manager: AudioManager): Int? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
+        val configs = runCatching { manager.activePlaybackConfigurations }.getOrNull().orEmpty()
+        val mediaConfig = configs.firstOrNull { config ->
+            config.audioAttributes?.usage == AudioAttributes.USAGE_MEDIA && !config.isMuted
+        } ?: return null
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
+        return runCatching { mediaConfig.audioDeviceInfo?.id }
+            .getOrNull()
+            ?.takeIf { it != 0 }
+    }
+
+    /** Compatibilidad con llamadas antiguas: devuelve la ruta real/estimada actual. */
+    private fun pickOutput(manager: AudioManager): AudioDeviceInfo? = resolveActiveOutput(manager).device
 
     private fun routeOf(device: AudioDeviceInfo): AudioRoute = when {
         device.type == AudioDeviceInfo.TYPE_USB_HEADSET || device.type == AudioDeviceInfo.TYPE_USB_DEVICE -> AudioRoute.USB
         isBluetoothType(device.type) -> AudioRoute.BLUETOOTH
         device.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || device.type == AudioDeviceInfo.TYPE_WIRED_HEADSET -> AudioRoute.WIRED_HEADSET
-        else -> AudioRoute.SPEAKER
+        device.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> AudioRoute.SPEAKER
+        else -> AudioRoute.UNKNOWN
     }
 
-    private fun currentRoute(manager: AudioManager): AudioRoute {
-        val devices = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-        return when {
-            devices.any { it.type == AudioDeviceInfo.TYPE_USB_HEADSET || it.type == AudioDeviceInfo.TYPE_USB_DEVICE } -> AudioRoute.USB
-            devices.any { isBluetoothType(it.type) } -> AudioRoute.BLUETOOTH
-            devices.any {
-                it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
-                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET
-            } -> AudioRoute.WIRED_HEADSET
-            else -> AudioRoute.SPEAKER
-        }
-    }
+    private fun currentRoute(manager: AudioManager): AudioRoute =
+        resolveActiveOutput(manager).device?.let(::routeOf) ?: AudioRoute.UNKNOWN
 }

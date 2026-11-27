@@ -129,8 +129,8 @@ fun DiagnosticsScreen(
             appendLine("=== INFORME DE DIAGNÓSTICO AURALINE ===")
             appendLine("Dispositivo: ${Build.MANUFACTURER.uppercase()} ${Build.MODEL} (${Build.DEVICE})")
             appendLine("Android SDK: ${Build.VERSION.SDK_INT} (${Build.VERSION.RELEASE})")
-            appendLine("Estado del motor: ${if (engineStatus.running) "EN VIVO" else "INACTIVO"}")
-            appendLine("Ruta de audio: ${engineStatus.route.label} (${engineStatus.outputName ?: "Altavoz"})")
+            appendLine("Estado del motor: ${if (engineStatus.processingConfirmed) "CONFIRMADO" else if (engineStatus.running) "ACTIVO" else "INACTIVO"}")
+            appendLine("Ruta de audio: ${engineStatus.routeLabel} (${engineStatus.outputName ?: "Altavoz"})")
             appendLine("Frecuencia de muestreo: ${engineStatus.sampleRateHz} Hz · ${engineStatus.channels} canales")
             appendLine("A/B Bypass: ${if (eqState.bypass) "ACTIVADO" else "Desactivado"}")
             appendLine("Ganancia de entrada (Preamp): ${eqState.preampDb} dB")
@@ -203,14 +203,14 @@ fun DiagnosticsScreen(
                     ) {
                         SectionTitle(
                             text = "Estado del Motor DSP",
-                            trailing = if (engineStatus.running) "EN VIVO" else "INACTIVO"
+                            trailing = if (engineStatus.processingConfirmed) "CONFIRMADO" else if (engineStatus.running) "ACTIVO" else "INACTIVO"
                         )
                     }
 
                     Spacer(modifier = Modifier.height(10.dp))
 
                     Text(
-                        text = "Ruta activa: ${engineStatus.route.label} (${engineStatus.outputName ?: "Salida principal"})",
+                        text = "Ruta activa: ${engineStatus.routeLabel} (${engineStatus.outputName ?: "Salida principal"})",
                         color = colors.textPrimary,
                         fontSize = 14.sp
                     )

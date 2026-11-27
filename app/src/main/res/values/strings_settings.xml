@@ -20,8 +20,8 @@
     <string name="st_autostart_title">Iniciar al encender</string>
     <string name="st_autostart_desc">Activa el ecualizador automáticamente tras reiniciar el teléfono</string>
     <string name="st_capture_title">Modo captura (experimental)</string>
-    <string name="st_capture_desc">Captura el audio de otras apps y lo procesa con el motor nativo. Requiere permiso de proyección de medios. El modo clásico sigue activo hasta que el motor de captura esté listo.</string>
-    <string name="st_capture_warning">Modo captura experimental desactivado por seguridad: Android no permite silenciar la salida original, por lo que la captura duplica el audio. El modo clásico (DynamicsProcessing) sigue siendo el motor activo. El código de captura queda disponible para futuras pruebas en dispositivos con root.</string>
+    <string name="st_capture_desc">Captura audio de otras apps con AudioPlaybackCapture y lo procesa por el motor nativo de AuraLine. No se activa automáticamente.</string>
+    <string name="st_capture_warning">Limitación de Android: la captura no silencia la app original, así que puede haber audio duplicado si la fuente también se reproduce por el sistema. Solo capturan apps que lo permiten; algunas (llamadas, contenido protegido o apps que bloquean captura) no se capturan. No es prueba de que el modo global de efectos procese apps externas.</string>
 
     <!-- Ajustes: segundo plano -->
     <string name="st_background_title">Segundo plano</string>

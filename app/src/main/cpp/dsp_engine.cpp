@@ -823,20 +823,13 @@ public:
 
 static AudioCallback g_audioCallback;
 static std::shared_ptr<oboe::AudioStream> g_stream;
+static std::atomic<int32_t> g_requestedOutputDeviceId{0};
 
-extern "C" {
-
-JNIEXPORT void JNICALL
-Java_com_auraline_app_audio_NativeEngine_init(
-        JNIEnv* env,
-        jobject /* this */,
-        jint sampleRate) {
-    LOGI("Inicializando motor DSP nativo unificado a %d Hz", sampleRate);
-
-    g_audioCallback.init((float)sampleRate);
-
-    if (g_stream && g_stream->getState() == oboe::StreamState::Open) {
+static oboe::Result openOutputStreamLocked(int sampleRate) {
+    if (g_stream) {
+        g_stream->requestStop();
         g_stream->close();
+        g_stream.reset();
     }
 
     oboe::AudioStreamBuilder builder;
@@ -848,12 +841,65 @@ Java_com_auraline_app_audio_NativeEngine_init(
            ->setSampleRate(sampleRate)
            ->setDataCallback(&g_audioCallback);
 
+    int32_t deviceId = g_requestedOutputDeviceId.load(std::memory_order_relaxed);
+    if (deviceId != 0) {
+        builder.setDeviceId(deviceId);
+    }
+
     oboe::Result result = builder.openStream(g_stream);
     if (result == oboe::Result::OK) {
         g_stream->requestStart();
-        LOGI("Oboe output stream abierto con exito (LowLatency Shared Float)");
+        LOGI("Oboe output stream abierto (deviceId=%d)", deviceId);
     } else {
-        LOGE("Fallo al abrir stream Oboe: %s", oboe::convertToText(result));
+        LOGE("Fallo al abrir stream Oboe: %s (deviceId=%d)", oboe::convertToText(result), deviceId);
+        if (deviceId != 0) {
+            // Fallback seguro: no dejar el motor sin salida si el dispositivo seleccionado falla.
+            g_stream.reset();
+            oboe::AudioStreamBuilder fallback;
+            fallback.setDirection(oboe::Direction::Output)
+                   ->setPerformanceMode(oboe::PerformanceMode::LowLatency)
+                   ->setSharingMode(oboe::SharingMode::Shared)
+                   ->setFormat(oboe::AudioFormat::Float)
+                   ->setChannelCount(2)
+                   ->setSampleRate(sampleRate)
+                   ->setDataCallback(&g_audioCallback);
+            result = fallback.openStream(g_stream);
+            if (result == oboe::Result::OK) {
+                g_stream->requestStart();
+                LOGW("Fallback a salida predeterminada tras fallo de deviceId=%d", deviceId);
+            } else {
+                LOGE("Fallo también en fallback Oboe: %s", oboe::convertToText(result));
+            }
+        }
+    }
+    return result;
+}
+
+extern "C" {
+
+JNIEXPORT void JNICALL
+Java_com_auraline_app_audio_NativeEngine_init(
+        JNIEnv* /* env */,
+        jobject /* this */,
+        jint sampleRate) {
+    LOGI("Inicializando motor DSP nativo unificado a %d Hz", sampleRate);
+    g_audioCallback.init((float)sampleRate);
+    openOutputStreamLocked(sampleRate);
+}
+
+JNIEXPORT void JNICALL
+Java_com_auraline_app_audio_NativeEngine_setOutputDevice(
+        JNIEnv* /* env */,
+        jobject /* this */,
+        jint deviceId) {
+    int32_t previous = g_requestedOutputDeviceId.exchange(deviceId, std::memory_order_relaxed);
+    if (previous == deviceId) return;
+    LOGI("Solicitada salida Oboe deviceId=%d (antes %d)", deviceId, previous);
+    if (g_stream) {
+        // setDeviceId en stream abierto no es fiable en todos los dispositivos; reabrir es seguro.
+        int sr = g_stream->getSampleRate();
+        if (sr <= 0) sr = (int) g_audioCallback.sampleRate.load(std::memory_order_relaxed);
+        openOutputStreamLocked(sr);
     }
 }
 

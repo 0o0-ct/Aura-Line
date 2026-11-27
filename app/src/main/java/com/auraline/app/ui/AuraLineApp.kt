@@ -346,7 +346,7 @@ private fun FloatingHeader(
             )
             Text(
                 text = buildString {
-                    append(engine.route.label)
+                    append(engine.routeLabel)
                     engine.outputName?.let { append(" · ").append(it) }
                     if (engine.sampleRateHz > 0) {
                         append(" · ").append(engine.sampleRateHz).append(" Hz")

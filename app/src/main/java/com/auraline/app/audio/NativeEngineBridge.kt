@@ -52,23 +52,29 @@ object NativeEngineBridge {
     val telemetry: StateFlow<DiagnosticTelemetry> = _telemetry.asStateFlow()
 
     private var initialized = false
+    private var configured = false
     private var activeSampleRate = 48000
 
     fun initialize(context: Context) {
-        if (initialized) return
+        if (configured) return
         val manager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         val rate = manager?.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull() ?: 48000
         activeSampleRate = rate
+        configured = true
+        // No abrir el stream Oboe aquí: se abre bajo demanda para evitar salida silenciosa permanente.
+    }
 
-        if (NativeEngine.isAvailable()) {
-            try {
-                NativeEngine.init(rate)
-                initialized = true
-                Log.i(TAG, "NativeEngine inicializado a $rate Hz")
-                startTelemetryPoller()
-            } catch (t: Throwable) {
-                Log.e(TAG, "Error al inicializar NativeEngine: ${t.message}")
-            }
+    fun ensureRunning(sampleRate: Int = activeSampleRate) {
+        if (!NativeEngine.isAvailable()) return
+        if (initialized) return
+        try {
+            NativeEngine.init(sampleRate)
+            activeSampleRate = sampleRate
+            initialized = true
+            Log.i(TAG, "NativeEngine inicializado a $sampleRate Hz")
+            startTelemetryPoller()
+        } catch (t: Throwable) {
+            Log.e(TAG, "Error al inicializar NativeEngine: ${t.message}")
         }
     }
 
@@ -106,6 +112,9 @@ object NativeEngineBridge {
 
     fun syncState(state: EqualizerState) {
         if (!NativeEngine.isAvailable()) return
+        if (!initialized) {
+            if (state.motorEnabled) ensureRunning() else return
+        }
 
         try {
             NativeEngine.setBypass(state.bypass)
@@ -184,6 +193,9 @@ object NativeEngineBridge {
 
     fun setGeneratorMode(mode: GeneratorMode) {
         if (!NativeEngine.isAvailable()) return
+        if (!initialized) {
+            if (mode != GeneratorMode.OFF) ensureRunning() else return
+        }
         NativeEngine.setGeneratorMode(mode.id)
         val modeLabel = if (mode == GeneratorMode.OFF) {
             "DynamicsProcessing (Sesión)"
@@ -212,5 +224,11 @@ object NativeEngineBridge {
     fun setBluetoothRoute(isBluetooth: Boolean) {
         if (!NativeEngine.isAvailable()) return
         NativeEngine.setBluetoothRoute(isBluetooth)
+    }
+
+    fun setOutputDevice(deviceId: Int) {
+        if (!NativeEngine.isAvailable()) return
+        runCatching { NativeEngine.setOutputDevice(deviceId) }
+            .onFailure { Log.w(TAG, "No se pudo aplicar salida nativa $deviceId: ${it.message}") }
     }
 }

@@ -10,6 +10,7 @@ import android.media.AudioManager
 import android.util.Log
 import com.auraline.core.audio.AuraLineEngine
 import com.auraline.core.domain.AudioCheckResult
+import com.auraline.core.domain.AudioOutputDevice
 import com.auraline.core.domain.AudioRoute
 import com.auraline.core.domain.AudioRepository
 import com.auraline.core.domain.AppSettings
@@ -87,6 +88,9 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
 
     override val engineStatus: StateFlow<EngineStatus> = AuraLineEngine.status
 
+    private val _outputDevices = MutableStateFlow<List<AudioOutputDevice>>(emptyList())
+    override val outputDevices: StateFlow<List<AudioOutputDevice>> = _outputDevices.asStateFlow()
+
     private var currentRoute = AudioRoute.UNKNOWN
 
     /**
@@ -109,6 +113,8 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
         _state.value = loadedState
 
         AuraLineEngine.initialize(appContext)
+        AuraLineEngine.setSelectedOutputDevice(loadedSettings.selectedOutputDeviceId)
+        refreshOutputDevices()
         AuraLineEngine.setState(loadedState)
 
         runCatching {
@@ -121,6 +127,7 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
 
         scope.launch {
             AuraLineEngine.status.collect { status ->
+                refreshOutputDevices(status)
                 if (status.route == currentRoute) return@collect
                 val previous = currentRoute
                 currentRoute = status.route
@@ -230,7 +237,10 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
             .putBoolean("theme_follow", settings.theme.followSystem)
             .putBoolean("high_contrast", settings.theme.highContrast)
             .putBoolean("capture_mode", settings.captureMode)
+            .putInt("selected_output_device_id", settings.selectedOutputDeviceId)
             .apply()
+        AuraLineEngine.setSelectedOutputDevice(settings.selectedOutputDeviceId)
+        refreshOutputDevices()
     }
 
     private fun applyRuntime(state: EqualizerState) {
@@ -311,7 +321,8 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
                 followSystem = p.getBoolean("theme_follow", true),
                 highContrast = p.getBoolean("high_contrast", false)
             ),
-            captureMode = p.getBoolean("capture_mode", false)
+            captureMode = p.getBoolean("capture_mode", false),
+            selectedOutputDeviceId = p.getInt("selected_output_device_id", 0)
         )
     }
 
@@ -858,6 +869,22 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
 
     override fun setHapticFeedback(enabled: Boolean) =
         saveSettings(_settings.value.copy(hapticFeedback = enabled))
+
+    override fun setSelectedOutputDevice(deviceId: Int) =
+        saveSettings(_settings.value.copy(selectedOutputDeviceId = deviceId))
+
+    private fun refreshOutputDevices(status: EngineStatus = AuraLineEngine.status.value) {
+        val selectedId = _settings.value.selectedOutputDeviceId
+        val devices = AuraLineEngine.getOutputDevices().map { device ->
+            device.copy(
+                isSelected = selectedId != 0 && device.id == selectedId,
+                isActiveRoute = status.outputRouteConfirmed &&
+                    status.activeOutputDeviceId != null &&
+                    device.id == status.activeOutputDeviceId
+            )
+        }
+        _outputDevices.value = devices
+    }
 
     override fun setThemePalette(paletteKey: String, accentColor: Int) {
         val settings = _settings.value

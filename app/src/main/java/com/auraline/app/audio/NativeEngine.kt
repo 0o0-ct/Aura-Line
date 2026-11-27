@@ -25,6 +25,7 @@ object NativeEngine {
     fun isAvailable(): Boolean = isLoaded
 
     external fun init(sampleRate: Int)
+    external fun setOutputDevice(deviceId: Int)
     external fun setBypass(bypass: Boolean)
     external fun setGeneratorMode(mode: Int) // 0=off, 1=pink, 2=white, 3=sweep
     external fun setGeneratorLevel(level: Float) // 0.0 .. 1.0

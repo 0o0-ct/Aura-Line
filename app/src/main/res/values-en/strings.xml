@@ -20,9 +20,9 @@
     <string name="st_haptic_desc">Tactile response when crossing 0 dB or adjusting controls.</string>
     <string name="st_autostart_title">Auto start</string>
     <string name="st_autostart_desc">Start audio engine automatically when device boots.</string>
-    <string name="st_capture_title">Audio capture mode</string>
-    <string name="st_capture_desc">Direct audio playback capture mode.</string>
-    <string name="st_capture_warning">Requires audio capture permission.</string>
+    <string name="st_capture_title">Capture mode (experimental)</string>
+    <string name="st_capture_desc">Captures other apps\' audio via AudioPlaybackCapture and processes it through AuraLine\'s native engine. It does not start automatically.</string>
+    <string name="st_capture_warning">Android limitation: capture does not mute the original app, so audio may be duplicated if the source also plays through the system. Only apps that allow capture are included; protected content/calls/apps may be excluded. This is not proof that global AudioEffect mode processes external apps.</string>
     <string name="st_background_title">BATTERY OPTIMIZATION</string>
     <string name="st_background_desc">Allow background execution to maintain uninterrupted audio processing.</string>
     <string name="st_battery_protected">Protected</string>

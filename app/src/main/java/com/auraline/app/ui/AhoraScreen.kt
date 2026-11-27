@@ -193,7 +193,7 @@ private fun EngineStatusCard(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = "RUTA AUDIBLE: ${engine.route.label.uppercase()}",
+                        text = "RUTA AUDIBLE: ${engine.routeLabel.uppercase()}",
                         color = colors.accent,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
@@ -259,7 +259,7 @@ private fun SignalRouteStrip(
                 tint = colors.textSecondary,
                 modifier = Modifier.size(16.dp)
             )
-            RouteStepNode(engine.route.label, activeColor)
+            RouteStepNode(engine.routeLabel, activeColor)
         }
     }
 }
@@ -453,7 +453,7 @@ private fun RouteDetailBottomSheet(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Ruta: ${engine.route.label} (${engine.outputName ?: "Defecto"})",
+                        text = "Ruta: ${engine.routeLabel} (${engine.outputName ?: "Defecto"})",
                         color = colors.textSecondary,
                         fontSize = 13.sp
                     )

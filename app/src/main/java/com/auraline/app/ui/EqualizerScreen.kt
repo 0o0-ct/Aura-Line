@@ -1411,11 +1411,17 @@ fun EngineStatusCard(
 ) {
     val colors = AuraTheme.colors
     var expanded by remember { mutableStateOf(false) }
-    val running = engine.running
+    val processingConfirmed = engine.processingConfirmed
+    val statusColor = when (engine.processingState) {
+        com.auraline.core.domain.AudioProcessingState.PROCESSING_AUDIO -> colors.positive
+        com.auraline.core.domain.AudioProcessingState.PROCESSING_ERROR -> colors.warning
+        com.auraline.core.domain.AudioProcessingState.SESSION_CONTROLLED -> colors.accent
+        else -> colors.textSecondary
+    }
 
     AuraCard(
         modifier = Modifier.fillMaxWidth(),
-        borderColor = if (running) colors.accent.copy(alpha = 0.85f)
+        borderColor = if (processingConfirmed) colors.accent.copy(alpha = 0.85f)
         else colors.outline.copy(alpha = 0.5f)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1427,26 +1433,28 @@ fun EngineStatusCard(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = if (running) {
-                        stringResource(R.string.eq_engine_stages_count, engine.activeStages, engine.stages.size)
-                    } else {
-                        stringResource(R.string.eq_engine_off_hint)
-                    },
-                    color = colors.textSecondary,
-                    fontSize = 12.sp
+                    text = engine.processingState.label,
+                    color = statusColor,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
                 )
             }
             StatusPill(
-                text = stringResource(if (running) R.string.eq_engine_live else R.string.eq_engine_idle),
-                color = if (running) colors.positive else colors.textSecondary
+                text = if (engine.running) stringResource(R.string.eq_engine_live) else stringResource(R.string.eq_engine_idle),
+                color = if (engine.running) colors.positive else colors.textSecondary
             )
+        }
+
+        if (engine.stateDescription.isNotBlank()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(text = engine.stateDescription, color = colors.textSecondary, fontSize = 12.sp)
         }
 
         Spacer(modifier = Modifier.height(10.dp))
 
         // Parámetros reales del motor, SIEMPRE visibles (sin enlace ni modal).
         Text(
-            text = stringResource(R.string.eq_engine_route, engine.route.label),
+            text = stringResource(R.string.eq_engine_route, engine.routeLabel),
             color = colors.textPrimary,
             fontSize = 13.sp
         )
@@ -1467,6 +1475,13 @@ fun EngineStatusCard(
             color = colors.textSecondary,
             fontSize = 12.sp
         )
+        if (engine.confirmationNote.isNotBlank()) {
+            Text(
+                text = engine.confirmationNote,
+                color = colors.textSecondary,
+                fontSize = 11.sp
+            )
+        }
 
         AnimatedVisibility(visible = expanded) {
             Column(modifier = Modifier.padding(top = 12.dp)) {
