@@ -49,7 +49,8 @@ object AuraLineSpectrum {
     }
 
     fun start() {
-        if (visualizer != null) return
+        // No reintentar en cada cambio de estado: si no está disponible, no generar spam por evento.
+        if (visualizer != null || !_available.value) return
         runCatching {
             val effect = Visualizer(0)
             effect.captureSize = Visualizer.getCaptureSizeRange()[1]

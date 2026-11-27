@@ -205,6 +205,9 @@ fun AuraStatusPill(
     }
 }
 
+/** Umbral (dB) para imantar el pulgar exactamente a 0 dB al soltar. */
+private const val SNAP_TO_ZERO_DB = 0.05f
+
 @Composable
 fun AuraBandFader(
     value: Float,
@@ -222,17 +225,29 @@ fun AuraBandFader(
     val activeTrackBrush = remember(colors.accent) {
         Brush.verticalGradient(listOf(colors.accent, colors.accent.copy(alpha = 0.45f)))
     }
-    val range = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.001f)
+    // Rango con captura viva: si el usuario cambia ±dB el gesto usa el rango nuevo sin recrearlo.
+    val rangeStart = valueRange.start
+    val rangeEnd = valueRange.endInclusive
+    val range = (rangeEnd - rangeStart).coerceAtLeast(0.001f)
+    val zeroValue = 0f.coerceIn(rangeStart, rangeEnd)
+
     var trackHeight by remember { mutableFloatStateOf(1f) }
 
-    // Estado local para evitar recomposiciones masivas y parpadeo
+    // Estado local: el pulgar se mueve al instante sin esperar la respuesta del motor (cero lag).
     var isDragging by remember { mutableStateOf(false) }
-    var localValue by remember { mutableStateOf(value) }
+    var localValue by remember { mutableFloatStateOf(value) }
     LaunchedEffect(value) { if (!isDragging) localValue = value }
-    val normalized = ((localValue - valueRange.start) / range).coerceIn(0f, 1f)
+    val normalized = ((localValue - rangeStart) / range).coerceIn(0f, 1f)
 
-    val currentValue by rememberUpdatedState(localValue)
+    // Capturas vivas para no leer valores obsoletos dentro del gesto.
     val currentOnValueChange by rememberUpdatedState(onValueChange)
+    val currentOnDragStart by rememberUpdatedState(onDragStart)
+    val currentOnDragEnd by rememberUpdatedState(onDragEnd)
+    val currentTrackHeight by rememberUpdatedState(trackHeight)
+    val currentRangeStart by rememberUpdatedState(rangeStart)
+    val currentRangeEnd by rememberUpdatedState(rangeEnd)
+    val currentRange by rememberUpdatedState(range)
+    val currentZeroValue by rememberUpdatedState(zeroValue)
 
     Column(
         modifier = modifier
@@ -249,29 +264,40 @@ fun AuraBandFader(
                 .height(180.dp)
                 .width(48.dp)
                 .onSizeChanged { trackHeight = it.height.toFloat().coerceAtLeast(1f) }
-                .pointerInput(Unit) {
+                .pointerInput(rangeStart, rangeEnd) {
                     detectVerticalDragGestures(
                         onDragStart = {
                             isDragging = true
+                            // Impide que el scroll vertical/horizontal del padre robe el gesto del fader.
                             view.parent?.requestDisallowInterceptTouchEvent(true)
-                            onDragStart()
+                            currentOnDragStart()
                         },
                         onVerticalDrag = { change, dragAmount ->
                             change.consume()
-                            val next = currentValue - (dragAmount / trackHeight) * range
-                            val clamped = next.coerceIn(valueRange.start, valueRange.endInclusive)
-                            localValue = clamped
-                            currentOnValueChange(clamped)
+                            // dragAmount > 0 = dedo hacia abajo => reducir ganancia.
+                            val next = localValue - (dragAmount / currentTrackHeight) * currentRange
+                            val clamped = next.coerceIn(currentRangeStart, currentRangeEnd)
+                            if (clamped != localValue) {
+                                localValue = clamped
+                                // Aplicación en tiempo real al dispositivo en cada evento, sin throttling.
+                                currentOnValueChange(clamped)
+                            }
                         },
                         onDragEnd = {
-                            haptic()
-                            if (abs(currentValue) < 0.05f) currentOnValueChange(0f.coerceIn(valueRange))
+                            // Imán a 0 dB: suelta cerca del centro => exactamente 0 dB.
+                            if (abs(localValue) < SNAP_TO_ZERO_DB) {
+                                localValue = currentZeroValue
+                                currentOnValueChange(currentZeroValue)
+                            }
                             isDragging = false
-                            onDragEnd()
+                            view.parent?.requestDisallowInterceptTouchEvent(false)
+                            haptic()
+                            currentOnDragEnd()
                         },
                         onDragCancel = {
                             isDragging = false
-                            onDragEnd()
+                            view.parent?.requestDisallowInterceptTouchEvent(false)
+                            currentOnDragEnd()
                         }
                     )
                 },

@@ -123,18 +123,9 @@ object NativeEngineBridge {
             }
 
             // Auxiliary EQ Filters: HPF / LPF / shelves, gobernados por el módulo de EQ y el bypass.
-            val filtersActive = state.modules.equalizer && !state.bypass
-            val fx = state.filters
-            NativeEngine.setEqFilters(
-                hpfEnabled = filtersActive && fx.hpfEnabled,
-                hpfCutoffHz = fx.hpfCutoffHz,
-                lpfEnabled = filtersActive && fx.lpfEnabled,
-                lpfCutoffHz = fx.lpfCutoffHz,
-                lowShelfHz = fx.lowShelfHz,
-                lowShelfDb = if (filtersActive) fx.lowShelfGainDb else 0f,
-                highShelfHz = fx.highShelfHz,
-                highShelfDb = if (filtersActive) fx.highShelfGainDb else 0f
-            )
+            // Nota: la lib `auralinedsp` no expone `setEqFilters`; los filtros auxiliares
+            // (HPF/LPF/shelves) se aplican en el motor `DynamicsProcessing`. No llamar aquí:
+            // lanzaría `UnsatisfiedLinkError` por evento y abortaría el resto de la sincronización.
 
             // Dynamics: el interruptor maestro de efectos también gobierna la cadena nativa,
             // igual que DynamicsProcessing. Sin esto, el motor de captura comprimía y abría
@@ -182,22 +173,8 @@ object NativeEngineBridge {
                 ceilingDb = comp.limiterCeiling
             )
 
-            // Bass Processing
-            val bass = state.tone
-            NativeEngine.setBassEnhancement(
-                enabled = state.effectsEnabled && state.modules.bassEnhancement && !state.bypass,
-                amount = bass.bassEnhancementAmount.coerceIn(0f, 1f),
-                cutoffHz = bass.bassCutoffHz.coerceIn(40f, 200f)
-            )
-            NativeEngine.setSubBass(
-                enabled = state.effectsEnabled && state.modules.subBass && !state.bypass,
-                amount = bass.subBassAmount.coerceIn(0f, 1f),
-                cutoffHz = bass.subBassCutoffHz.coerceIn(20f, 100f)
-            )
-            NativeEngine.setBassMono(
-                enabled = state.effectsEnabled && state.modules.bassMono && !state.bypass,
-                cutoffHz = 120f
-            )
+            // Nota: `setBassEnhancement` / `setSubBass` / `setBassMono` no están implementadas
+            // en la lib `auralinedsp`; el bass processing vive en el motor `DynamicsProcessing`.
 
             _telemetry.value = _telemetry.value.copy(isBypass = state.bypass)
         } catch (t: Throwable) {

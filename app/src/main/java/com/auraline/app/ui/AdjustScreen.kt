@@ -218,7 +218,11 @@ fun AdjustScreen(viewModel: AuraLineViewModel) {
                         selectedBandId = selectedBand?.id,
                         onSelectBand = { selectedBandId = it },
                         onSetBandGain = { id, gain -> viewModel.setBandGain(id, gain) },
-                        onResetBand = { viewModel.resetBand(it) }
+                        onResetBand = { viewModel.resetBand(it) },
+                        onGroupGain = { region, delta -> viewModel.setBandGroupGainOffset(region, delta) },
+                        onResetGroup = { region -> viewModel.resetBandGroup(region) },
+                        onDragStart = { isDraggingFader = true },
+                        onDragEnd = { isDraggingFader = false }
                     )
                 }
             }

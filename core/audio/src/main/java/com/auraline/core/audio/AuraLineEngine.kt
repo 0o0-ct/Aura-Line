@@ -122,7 +122,7 @@ object AuraLineEngine {
     private val maxSessions = 8
 
     private var lastError: String? = null
-    private val DEBUG_LOG_BANDS = true
+    private val DEBUG_LOG_BANDS = false
     private var builtBandCount = 0
     private val scheduled = java.util.concurrent.atomic.AtomicBoolean(false)
 
