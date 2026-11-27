@@ -25,9 +25,9 @@ interface AudioRepository {
     /** Filtro pasa-bajos (LPF): controla el extremo superior. */
     fun setLpf(enabled: Boolean, cutoffHz: Float)
     /** Estantería de graves (Low Shelf): +/-15 dB en torno a los graves. */
-    fun setLowShelf(gainDb: Float)
+    fun setLowShelf(enabled: Boolean, gainDb: Float)
     /** Estantería de agudos (High Shelf): +/-15 dB en torno a los agudos. */
-    fun setHighShelf(gainDb: Float)
+    fun setHighShelf(enabled: Boolean, gainDb: Float)
     /** Restablece los filtros auxiliares a su estado neutro (HPF/LPF apagados, shelves planas). */
     fun resetEqFilters()
     fun setBandGroupGainOffset(region: AcousticRegion, deltaDb: Float)
@@ -36,6 +36,9 @@ interface AudioRepository {
     fun setSubBass(db: Float)
     /** Corte del paso bajo del sub-bajo (20–100 Hz). */
     fun setSubCutoff(hz: Float)
+    fun setBass(bassDb: Float)
+    fun setMid(midDb: Float)
+    fun setTreble(trebleDb: Float)
     fun setTone(bassDb: Float, midDb: Float, trebleDb: Float)
     fun setToneFrequencies(bassHz: Float, trebleHz: Float)
     fun setToneParametricBand(bandId: String, gainDb: Float, frequencyHz: Float, q: Float, filterType: String, enabled: Boolean)

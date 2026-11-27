@@ -73,7 +73,7 @@ fun ToneScreen(viewModel: AuraLineViewModel) {
     val state by viewModel.state.collectAsState()
     val settings by viewModel.settings.collectAsState()
     val tone = state.tone
-    val boostMax = state.toneBoostMarginDb.coerceIn(12f, 24f)
+    val boostMax = state.gainRangeDb.coerceIn(12f, 36f)
     val activeProfile = UsageProfiles.firstOrNull { it.key == settings.usageProfile }
 
     // Selected band for advanced parameter inspection (gain, frequency, Q, filter type)

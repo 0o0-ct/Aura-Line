@@ -268,8 +268,10 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
             .putFloat("state_hpf_cutoff", state.filters.hpfCutoffHz)
             .putBoolean("state_lpf_enabled", state.filters.lpfEnabled)
             .putFloat("state_lpf_cutoff", state.filters.lpfCutoffHz)
+            .putBoolean("state_low_shelf_enabled", state.filters.lowShelfEnabled)
             .putFloat("state_low_shelf_hz", state.filters.lowShelfHz)
             .putFloat("state_low_shelf_gain", state.filters.lowShelfGainDb)
+            .putBoolean("state_high_shelf_enabled", state.filters.highShelfEnabled)
             .putFloat("state_high_shelf_hz", state.filters.highShelfHz)
             .putFloat("state_high_shelf_gain", state.filters.highShelfGainDb)
             .putFloat("state_balance", state.stereo.balance)
@@ -364,7 +366,7 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
             bands = bands,
             motorEnabled = p.getBoolean("state_motor", false),
             effectsEnabled = p.getBoolean("state_effects", false),
-            autoPreamp = p.getBoolean("state_auto_preamp", true),
+            autoPreamp = p.getBoolean("state_auto_preamp", false),
             selectedRoute = p.getInt("state_route", 0),
             presetName = p.getString("state_preset", "Plano") ?: "Plano",
             toneBoostMarginDb = toneBoostMarginFor(_settings.value.usageProfile),
@@ -382,8 +384,10 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
                 hpfCutoffHz = p.getFloat("state_hpf_cutoff", 25f).coerceIn(5f, 500f),
                 lpfEnabled = p.getBoolean("state_lpf_enabled", false),
                 lpfCutoffHz = p.getFloat("state_lpf_cutoff", 18000f).coerceIn(4_000f, 24_000f),
+                lowShelfEnabled = p.getBoolean("state_low_shelf_enabled", true),
                 lowShelfHz = p.getFloat("state_low_shelf_hz", 100f).coerceIn(20f, 1_000f),
                 lowShelfGainDb = p.getFloat("state_low_shelf_gain", 0f).coerceIn(-15f, 15f),
+                highShelfEnabled = p.getBoolean("state_high_shelf_enabled", true),
                 highShelfHz = p.getFloat("state_high_shelf_hz", 12000f).coerceIn(1_000f, 20_000f),
                 highShelfGainDb = p.getFloat("state_high_shelf_gain", 0f).coerceIn(-15f, 15f)
             ),
@@ -483,11 +487,12 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
         )
     }
 
-    override fun setLowShelf(gainDb: Float) {
+    override fun setLowShelf(enabled: Boolean, gainDb: Float) {
         val current = _state.value
         saveState(
             current.copy(
                 filters = current.filters.copy(
+                    lowShelfEnabled = enabled,
                     lowShelfGainDb = clampShelfDb(kotlin.math.round(gainDb * 10f) / 10f)
                 ),
                 presetName = "Personalizado"
@@ -495,11 +500,12 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
         )
     }
 
-    override fun setHighShelf(gainDb: Float) {
+    override fun setHighShelf(enabled: Boolean, gainDb: Float) {
         val current = _state.value
         saveState(
             current.copy(
                 filters = current.filters.copy(
+                    highShelfEnabled = enabled,
                     highShelfGainDb = clampShelfDb(kotlin.math.round(gainDb * 10f) / 10f)
                 ),
                 presetName = "Personalizado"
@@ -567,7 +573,7 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
 
     override fun setSubBass(db: Float) {
         val tone = _state.value.tone
-        val margin = _state.value.toneBoostMarginDb.coerceIn(12f, 24f)
+        val margin = _state.value.gainRangeDb.coerceIn(12f, 36f)
         saveState(_state.value.copy(tone = tone.copy(subDb = clampToneDb(db, margin))))
     }
 
@@ -582,10 +588,41 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
         saveState(current.copy(tone = tone.copy(subCutoffHz = clampedHz, bands = updatedBands)))
     }
 
+    override fun setBass(bassDb: Float) {
+        val current = _state.value
+        val tone = current.tone
+        val margin = current.gainRangeDb.coerceIn(12f, 36f)
+        val clamped = clampToneDb(bassDb, margin)
+        val updatedBands = tone.bands.map { band ->
+            if (band.id == "bass") band.copy(gainDb = clamped) else band
+        }
+        saveState(current.copy(tone = tone.copy(bassDb = clamped, bands = updatedBands)))
+    }
+
+    override fun setMid(midDb: Float) {
+        val current = _state.value
+        val tone = current.tone
+        val clamped = clampToneDb(midDb, 12f)
+        val updatedBands = tone.bands.map { band ->
+            if (band.id == "mid") band.copy(gainDb = clamped) else band
+        }
+        saveState(current.copy(tone = tone.copy(midDb = clamped, bands = updatedBands)))
+    }
+
+    override fun setTreble(trebleDb: Float) {
+        val current = _state.value
+        val tone = current.tone
+        val clamped = clampToneDb(trebleDb, 12f)
+        val updatedBands = tone.bands.map { band ->
+            if (band.id == "treble") band.copy(gainDb = clamped) else band
+        }
+        saveState(current.copy(tone = tone.copy(trebleDb = clamped, bands = updatedBands)))
+    }
+
     override fun setTone(bassDb: Float, midDb: Float, trebleDb: Float) {
         val current = _state.value
         val tone = current.tone
-        val margin = current.toneBoostMarginDb.coerceIn(12f, 24f)
+        val margin = current.gainRangeDb.coerceIn(12f, 36f)
         saveState(
             current.copy(
                 tone = tone.copy(
@@ -615,7 +652,7 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
     override fun setToneParametricBand(bandId: String, gainDb: Float, frequencyHz: Float, q: Float, filterType: String, enabled: Boolean) {
         val current = _state.value
         val tone = current.tone
-        val margin = current.toneBoostMarginDb.coerceIn(12f, 24f)
+        val margin = current.gainRangeDb.coerceIn(12f, 36f)
         val updatedBands = tone.bands.map { band ->
             if (band.id == bandId) {
                 band.copy(
@@ -939,8 +976,10 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
             .put("hpfCutoff", state.filters.hpfCutoffHz.toDouble())
             .put("lpfEnabled", state.filters.lpfEnabled)
             .put("lpfCutoff", state.filters.lpfCutoffHz.toDouble())
+            .put("lowShelfEnabled", state.filters.lowShelfEnabled)
             .put("lowShelfHz", state.filters.lowShelfHz.toDouble())
             .put("lowShelfGain", state.filters.lowShelfGainDb.toDouble())
+            .put("highShelfEnabled", state.filters.highShelfEnabled)
             .put("highShelfHz", state.filters.highShelfHz.toDouble())
             .put("highShelfGain", state.filters.highShelfGainDb.toDouble()))
 
@@ -974,8 +1013,10 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
             hpfCutoffHz = (filtersObj?.optDouble("hpfCutoff", 25.0)?.toFloat() ?: 25f).coerceIn(5f, 500f),
             lpfEnabled = filtersObj?.optBoolean("lpfEnabled", false) ?: false,
             lpfCutoffHz = (filtersObj?.optDouble("lpfCutoff", 18000.0)?.toFloat() ?: 18000f).coerceIn(4_000f, 24_000f),
+            lowShelfEnabled = filtersObj?.optBoolean("lowShelfEnabled", true) ?: true,
             lowShelfHz = (filtersObj?.optDouble("lowShelfHz", 100.0)?.toFloat() ?: 100f).coerceIn(20f, 1_000f),
             lowShelfGainDb = (filtersObj?.optDouble("lowShelfGain", 0.0)?.toFloat() ?: 0f).coerceIn(-15f, 15f),
+            highShelfEnabled = filtersObj?.optBoolean("highShelfEnabled", true) ?: true,
             highShelfHz = (filtersObj?.optDouble("highShelfHz", 12000.0)?.toFloat() ?: 12000f).coerceIn(1_000f, 20_000f),
             highShelfGainDb = (filtersObj?.optDouble("highShelfGain", 0.0)?.toFloat() ?: 0f).coerceIn(-15f, 15f)
         )

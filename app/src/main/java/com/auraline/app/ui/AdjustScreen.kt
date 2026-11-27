@@ -312,17 +312,20 @@ fun AdjustScreen(viewModel: AuraLineViewModel) {
                 gainRangeDb = state.gainRangeDb,
                 onGainChanged = { viewModel.setBandGain(displayedBand!!.id, it) },
                 onToggleEnabled = { viewModel.setBandEnabled(displayedBand!!.id, it) },
-                onReset = { viewModel.resetBand(displayedBand!!.id) }
+                onResetBand = { viewModel.resetBand(displayedBand!!.id) },
+                onResetAll = {
+                    com.auraline.core.domain.AcousticRegion.entries.forEach { viewModel.resetBandGroup(it) }
+                }
             )
         }
 
         // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
         // PREAMPLIFICADOR Y PROTECCIÓN AUTOHEADROOM - Sección "Ajustar"
         // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-        key(state.preampDb, state.autoPreamp) {
+        key(state.autoPreamp) {
             PreampControlCard(
                 state = state,
-                onSetPreamp = { haptic(); viewModel.setPreamp(it) },
+                onSetPreamp = { viewModel.setPreamp(it) },
                 onToggleAutoPreamp = { haptic(); viewModel.setAutoPreamp(it) }
             )
         }
@@ -330,13 +333,22 @@ fun AdjustScreen(viewModel: AuraLineViewModel) {
         // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
         // SECCIÓN DE TONO RÁPIDO - Sección "Sonido"
         // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-        key(state.tone, showToneSection) {
+        key(showToneSection) {
             ToneSectionCard(
                 state = state,
                 expanded = showToneSection,
                 onToggleExpanded = { showToneSection = !showToneSection },
-                onSetTone = { bass, mid, treble -> haptic(); viewModel.setTone(bass, mid, treble) },
-                onSetSubBass = { haptic(); viewModel.setSubBass(it) }
+                onSetBass = { viewModel.setBass(it) },
+                onSetMid = { viewModel.setMid(it) },
+                onSetTreble = { viewModel.setTreble(it) },
+                onSetSubBass = { viewModel.setSubBass(it) },
+                onResetTone = {
+                    haptic()
+                    viewModel.setSubBass(0f)
+                    viewModel.setBass(0f)
+                    viewModel.setMid(0f)
+                    viewModel.setTreble(0f)
+                }
             )
         }
     }
@@ -361,8 +373,8 @@ fun AdjustScreen(viewModel: AuraLineViewModel) {
             state = state,
             onSetHpf = { enabled, freq -> haptic(); viewModel.setHpf(enabled, freq) },
             onSetLpf = { enabled, freq -> haptic(); viewModel.setLpf(enabled, freq) },
-            onSetLowShelf = { haptic(); viewModel.setLowShelf(it) },
-            onSetHighShelf = { haptic(); viewModel.setHighShelf(it) },
+            onSetLowShelf = { enabled, gain -> haptic(); viewModel.setLowShelf(enabled, gain) },
+            onSetHighShelf = { enabled, gain -> haptic(); viewModel.setHighShelf(enabled, gain) },
             onResetFilters = { haptic(); viewModel.resetEqFilters() },
             onDismiss = { showFilterSheet = false }
         )
@@ -590,8 +602,8 @@ private fun InteractiveResponseGraph(
                     if (!band.enabled) return@forEach
                     val normX = (log10(band.frequencyHz) - logMin) / (logMax - logMin)
                     val cx = normX * size.width
-                    // Los nodos deben coincidir con la curva, que incluye el preamp.
-                    val nodeGain = (band.gainDb + state.preampDb).coerceIn(-gainRange, gainRange)
+                    // Nodos = gainDb de cada banda; el preamp es ganancia global y NO eleva los 25 nodos.
+                    val nodeGain = band.gainDb.coerceIn(-gainRange, gainRange)
                     val normY = ((nodeGain - (-gainRange)) / (gainRange * 2f)).coerceIn(0f, 1f)
                     var cy = size.height * (1f - normY)
 
@@ -767,17 +779,12 @@ private fun FadersRowView(
                 val onResetAllGroups = remember(haptic, onResetGroup) {
                     {
                         haptic()
-                        listOf(
-                            com.auraline.core.domain.AcousticRegion.SUBBASS,
-                            com.auraline.core.domain.AcousticRegion.DEEP_BASS,
-                            com.auraline.core.domain.AcousticRegion.MID,
-                            com.auraline.core.domain.AcousticRegion.TREBLE
-                        ).forEach { onResetGroup(it) }
+                        com.auraline.core.domain.AcousticRegion.entries.forEach { onResetGroup(it) }
                         Unit
                     }
                 }
                 SelectableChip(
-                    text = "Reset grupo",
+                    text = "Restablecer faders",
                     icon = Icons.Rounded.RestartAlt,
                     selected = false,
                     onClick = onResetAllGroups
@@ -949,7 +956,8 @@ private fun SelectedBandInspectorCard(
     gainRangeDb: Float,
     onGainChanged: (Float) -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
-    onReset: () -> Unit
+    onResetBand: () -> Unit,
+    onResetAll: () -> Unit
 ) {
     val colors = AuraTheme.colors
     val haptic = hapticFeedback()
@@ -999,7 +1007,7 @@ private fun SelectedBandInspectorCard(
                     IconButton(
                         onClick = {
                             haptic()
-                            onReset()
+                            onResetBand()
                         },
                         modifier = Modifier.size(40.dp)
                     ) {
@@ -1074,15 +1082,15 @@ private fun SelectedBandInspectorCard(
                 // En su propia fila para que «Restablecer» no se corte en pantallas estrechas.
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
+                    horizontalArrangement = Arrangement.Center
                 ) {
                     SelectableChip(
                         text = "Restablecer",
                         icon = Icons.Rounded.RestartAlt,
-                        selected = abs(band.gainDb) < 0.05f,
+                        selected = false,
                         onClick = {
                             haptic()
-                            onReset()
+                            onResetAll()
                         }
                     )
                 }
@@ -1108,6 +1116,23 @@ private fun PreampControlCard(
         shapeRadius = 16.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
+        val haptic = hapticFeedback()
+        // Estado local: el pulgar se mueve al instante sin esperar la respuesta del motor (cero lag).
+        var localPreamp by remember { mutableFloatStateOf(state.preampDb) }
+        var dragging by remember { mutableStateOf(false) }
+        LaunchedEffect(state.preampDb) { if (!dragging) localPreamp = state.preampDb }
+        val lastCommitMs = remember { java.util.concurrent.atomic.AtomicLong(0L) }
+
+        fun emitPreamp(v: Float, forceCommit: Boolean = false) {
+            val clamped = v.coerceIn(-15f, 15f)
+            localPreamp = clamped
+            val now = android.os.SystemClock.uptimeMillis()
+            if (forceCommit || now - lastCommitMs.get() >= TONE_COMMIT_THROTTLE_MS) {
+                lastCommitMs.set(now)
+                onSetPreamp(clamped)
+            }
+        }
+
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1150,7 +1175,7 @@ private fun PreampControlCard(
                     }
 
                     Text(
-                        text = "%+.1f dB".format(state.preampDb),
+                        text = "%+.1f dB".format(localPreamp),
                         color = colors.accent,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
@@ -1158,11 +1183,20 @@ private fun PreampControlCard(
                 }
             }
 
-            AuraSlider(
-                value = state.preampDb,
+            androidx.compose.material3.Slider(
+                value = localPreamp,
+                onValueChange = { if (!dragging) dragging = true; emitPreamp(it) },
+                onValueChangeFinished = {
+                    dragging = false
+                    emitPreamp(localPreamp, forceCommit = true)
+                    haptic()
+                },
                 valueRange = -15f..15f,
-                onValueChange = onSetPreamp,
-                label = "Preamp",
+                colors = androidx.compose.material3.SliderDefaults.colors(
+                    thumbColor = colors.accent,
+                    activeTrackColor = colors.accent,
+                    inactiveTrackColor = colors.neumorphicCavity
+                ),
                 modifier = Modifier.fillMaxWidth()
             )
         }
@@ -1178,8 +1212,11 @@ private fun ToneSectionCard(
     state: EqualizerState,
     expanded: Boolean,
     onToggleExpanded: () -> Unit,
-    onSetTone: (Float, Float, Float) -> Unit,
-    onSetSubBass: (Float) -> Unit
+    onSetBass: (Float) -> Unit,
+    onSetMid: (Float) -> Unit,
+    onSetTreble: (Float) -> Unit,
+    onSetSubBass: (Float) -> Unit,
+    onResetTone: () -> Unit
 ) {
     val colors = AuraTheme.colors
     val haptic = hapticFeedback()
@@ -1238,30 +1275,42 @@ private fun ToneSectionCard(
                 )
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    val boostMax = state.gainRangeDb.coerceIn(12f, 36f)
                     ToneSliderRow(
                         label = "Sub-bajo",
                         value = state.tone.subDb,
-                        valueRange = -12f..12f,
-                        onValueChange = { haptic(); onSetSubBass(it) }
+                        valueRange = -boostMax..boostMax,
+                        onValueChange = { onSetSubBass(it) }
                     )
                     ToneSliderRow(
                         label = "Graves",
                         value = state.tone.bassDb,
-                        valueRange = -12f..12f,
-                        onValueChange = { haptic(); onSetTone(it, state.tone.midDb, state.tone.trebleDb) }
+                        valueRange = -boostMax..boostMax,
+                        onValueChange = { onSetBass(it) }
                     )
                     ToneSliderRow(
                         label = "Medios",
                         value = state.tone.midDb,
                         valueRange = -12f..12f,
-                        onValueChange = { haptic(); onSetTone(state.tone.bassDb, it, state.tone.trebleDb) }
+                        onValueChange = { onSetMid(it) }
                     )
                     ToneSliderRow(
                         label = "Agudos",
                         value = state.tone.trebleDb,
                         valueRange = -12f..12f,
-                        onValueChange = { haptic(); onSetTone(state.tone.bassDb, state.tone.midDb, it) }
+                        onValueChange = { onSetTreble(it) }
                     )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        SelectableChip(
+                            text = "Restablecer",
+                            icon = Icons.Rounded.RestartAlt,
+                            selected = state.tone.subDb == 0f && state.tone.bassDb == 0f && state.tone.midDb == 0f && state.tone.trebleDb == 0f,
+                            onClick = {
+                                haptic()
+                                onResetTone()
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -1276,6 +1325,27 @@ private fun ToneSliderRow(
     onValueChange: (Float) -> Unit
 ) {
     val colors = AuraTheme.colors
+    val haptic = hapticFeedback()
+    // Estado local: el pulgar se mueve al instante sin esperar la respuesta del motor (cero lag).
+    var localValue by remember { mutableFloatStateOf(value) }
+    var dragging by remember { mutableStateOf(false) }
+    LaunchedEffect(value) { if (!dragging) localValue = value }
+
+    // Agrupación de escrituras (~16 ms), sin esperar respuesta del motor. Commit final siempre.
+    val lastCommitMs = remember { java.util.concurrent.atomic.AtomicLong(0L) }
+
+    fun emit(v: Float, forceCommit: Boolean = false) {
+        val clamped = v.coerceIn(valueRange.start, valueRange.endInclusive)
+        if (clamped != localValue) {
+            localValue = clamped
+        }
+        val now = android.os.SystemClock.uptimeMillis()
+        if (forceCommit || now - lastCommitMs.get() >= TONE_COMMIT_THROTTLE_MS) {
+            lastCommitMs.set(now)
+            onValueChange(clamped)
+        }
+    }
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -1289,16 +1359,25 @@ private fun ToneSliderRow(
             modifier = Modifier.width(70.dp)
         )
         Box(modifier = Modifier.weight(1f)) {
-            AuraSlider(
-                value = value,
+            androidx.compose.material3.Slider(
+                value = localValue,
+                onValueChange = { if (!dragging) dragging = true; emit(it) },
+                onValueChangeFinished = {
+                    dragging = false
+                    emit(localValue, forceCommit = true)
+                    haptic()
+                },
                 valueRange = valueRange,
-                onValueChange = onValueChange,
-                label = label,
+                colors = androidx.compose.material3.SliderDefaults.colors(
+                    thumbColor = colors.accent,
+                    activeTrackColor = colors.accent,
+                    inactiveTrackColor = colors.neumorphicCavity
+                ),
                 modifier = Modifier.fillMaxWidth()
             )
         }
         Text(
-            text = "%+.1f dB".format(value),
+            text = "%+.1f dB".format(localValue),
             color = colors.accent,
             fontSize = 12.sp,
             fontWeight = FontWeight.Bold,
@@ -1307,6 +1386,8 @@ private fun ToneSliderRow(
         )
     }
 }
+
+private const val TONE_COMMIT_THROTTLE_MS = 16L
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1454,8 +1535,8 @@ private fun AuxiliaryFiltersBottomSheet(
     state: EqualizerState,
     onSetHpf: (Boolean, Float) -> Unit,
     onSetLpf: (Boolean, Float) -> Unit,
-    onSetLowShelf: (Float) -> Unit,
-    onSetHighShelf: (Float) -> Unit,
+    onSetLowShelf: (Boolean, Float) -> Unit,
+    onSetHighShelf: (Boolean, Float) -> Unit,
     onResetFilters: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1525,11 +1606,33 @@ private fun AuxiliaryFiltersBottomSheet(
 
                 // Low Shelf
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(text = "ESTANTERÍA GRAVE (LOW SHELF): %+.1f dB".format(state.filters.lowShelfGainDb), color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "ESTANTERÍA GRAVE (LOW SHELF): %+.1f dB".format(state.filters.lowShelfGainDb),
+                                color = colors.textPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Realza o atenúa graves amplios alrededor de ${state.filters.lowShelfHz.toInt()} Hz",
+                                color = colors.textSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
+                        AuraSwitch(
+                            checked = state.filters.lowShelfEnabled,
+                            onCheckedChange = { haptic(); onSetLowShelf(it, state.filters.lowShelfGainDb) }
+                        )
+                    }
                     AuraSlider(
                         value = state.filters.lowShelfGainDb,
                         valueRange = -12f..12f,
-                        onValueChange = { haptic(); onSetLowShelf(it) },
+                        onValueChange = { haptic(); onSetLowShelf(state.filters.lowShelfEnabled, it) },
                         label = "Low Shelf",
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1537,11 +1640,33 @@ private fun AuxiliaryFiltersBottomSheet(
 
                 // High Shelf
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(text = "ESTANTERÍA AGUDA (HIGH SHELF): %+.1f dB".format(state.filters.highShelfGainDb), color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "ESTANTERÍA AGUDA (HIGH SHELF): %+.1f dB".format(state.filters.highShelfGainDb),
+                                color = colors.textPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Realza o atenúa agudos amplios alrededor de ${state.filters.highShelfHz.toInt()} Hz",
+                                color = colors.textSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
+                        AuraSwitch(
+                            checked = state.filters.highShelfEnabled,
+                            onCheckedChange = { haptic(); onSetHighShelf(it, state.filters.highShelfGainDb) }
+                        )
+                    }
                     AuraSlider(
                         value = state.filters.highShelfGainDb,
                         valueRange = -12f..12f,
-                        onValueChange = { haptic(); onSetHighShelf(it) },
+                        onValueChange = { haptic(); onSetHighShelf(state.filters.highShelfEnabled, it) },
                         label = "High Shelf",
                         modifier = Modifier.fillMaxWidth()
                     )

@@ -655,22 +655,53 @@ fun EqualizerScreen(viewModel: AuraLineViewModel) {
             Spacer(modifier = Modifier.height(8.dp))
 
             // Estanterías de extremos
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "Shelf de graves (100 Hz)",
+                    color = colors.textPrimary,
+                    fontSize = 12.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                SelectableChip(
+                    text = if (state.filters.lowShelfEnabled) "Activado" else "Apagado",
+                    selected = state.filters.lowShelfEnabled,
+                    onClick = {
+                        haptic()
+                        viewModel.setLowShelf(!state.filters.lowShelfEnabled, state.filters.lowShelfGainDb)
+                    }
+                )
+            }
             AuraSliderRow(
-                label = "Shelf de graves (100 Hz)",
+                label = "Ganancia low shelf",
                 valueText = "${formatGain(state.filters.lowShelfGainDb)} dB",
                 value = state.filters.lowShelfGainDb,
                 valueRange = -15f..15f,
-                onValueChange = { viewModel.setLowShelf(it) }
+                onValueChange = { viewModel.setLowShelf(state.filters.lowShelfEnabled, it) }
             )
             Spacer(modifier = Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "Shelf de agudos (12 kHz)",
+                    color = colors.textPrimary,
+                    fontSize = 12.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                SelectableChip(
+                    text = if (state.filters.highShelfEnabled) "Activado" else "Apagado",
+                    selected = state.filters.highShelfEnabled,
+                    onClick = {
+                        haptic()
+                        viewModel.setHighShelf(!state.filters.highShelfEnabled, state.filters.highShelfGainDb)
+                    }
+                )
+            }
             AuraSliderRow(
-                label = "Shelf de agudos (12 kHz)",
+                label = "Ganancia high shelf",
                 valueText = "${formatGain(state.filters.highShelfGainDb)} dB",
                 value = state.filters.highShelfGainDb,
                 valueRange = -15f..15f,
-                onValueChange = { viewModel.setHighShelf(it) }
-            )
-        }
+                onValueChange = { viewModel.setHighShelf(state.filters.highShelfEnabled, it) }
+            )        }
 
         // CADENA DE PROCESADO (hallazgo 6): preamp + módulos de protección con sus
         // parámetros visibles, en el tab donde se edita el sonido (no en Ajustes).

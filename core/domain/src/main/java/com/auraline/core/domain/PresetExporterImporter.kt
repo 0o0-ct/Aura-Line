@@ -21,8 +21,10 @@ object PresetExporterImporter {
         sb.append(String.format(Locale.US, "    \"hpfCutoff\": %.1f,\n", state.filters.hpfCutoffHz))
         sb.append(String.format(Locale.US, "    \"lpfEnabled\": %s,\n", if (state.filters.lpfEnabled) "true" else "false"))
         sb.append(String.format(Locale.US, "    \"lpfCutoff\": %.1f,\n", state.filters.lpfCutoffHz))
+        sb.append(String.format(Locale.US, "    \"lowShelfEnabled\": %s,\n", if (state.filters.lowShelfEnabled) "true" else "false"))
         sb.append(String.format(Locale.US, "    \"lowShelfHz\": %.1f,\n", state.filters.lowShelfHz))
         sb.append(String.format(Locale.US, "    \"lowShelfGain\": %.2f,\n", state.filters.lowShelfGainDb))
+        sb.append(String.format(Locale.US, "    \"highShelfEnabled\": %s,\n", if (state.filters.highShelfEnabled) "true" else "false"))
         sb.append(String.format(Locale.US, "    \"highShelfHz\": %.1f,\n", state.filters.highShelfHz))
         sb.append(String.format(Locale.US, "    \"highShelfGain\": %.2f\n", state.filters.highShelfGainDb))
         sb.append("  },\n")
@@ -67,8 +69,10 @@ object PresetExporterImporter {
         val hpfCutoffMatch = "\"hpfCutoff\":\\s*([-+]?[\\d.]+)".toRegex().find(jsonString)
         val lpfEnabledMatch = "\"lpfEnabled\":\\s*(true|false)".toRegex().find(jsonString)
         val lpfCutoffMatch = "\"lpfCutoff\":\\s*([-+]?[\\d.]+)".toRegex().find(jsonString)
+        val lowShelfEnabledMatch = "\"lowShelfEnabled\":\\s*(true|false)".toRegex().find(jsonString)
         val lowShelfHzMatch = "\"lowShelfHz\":\\s*([-+]?[\\d.]+)".toRegex().find(jsonString)
         val lowShelfGainMatch = "\"lowShelfGain\":\\s*([-+]?[\\d.]+)".toRegex().find(jsonString)
+        val highShelfEnabledMatch = "\"highShelfEnabled\":\\s*(true|false)".toRegex().find(jsonString)
         val highShelfHzMatch = "\"highShelfHz\":\\s*([-+]?[\\d.]+)".toRegex().find(jsonString)
         val highShelfGainMatch = "\"highShelfGain\":\\s*([-+]?[\\d.]+)".toRegex().find(jsonString)
         val filters = EqFilters(
@@ -76,8 +80,10 @@ object PresetExporterImporter {
             hpfCutoffHz = hpfCutoffMatch?.groupValues?.get(1)?.toFloatOrNull()?.coerceIn(5f, 500f) ?: 25f,
             lpfEnabled = lpfEnabledMatch?.groupValues?.get(1) == "true",
             lpfCutoffHz = lpfCutoffMatch?.groupValues?.get(1)?.toFloatOrNull()?.coerceIn(4_000f, 24_000f) ?: 18000f,
+            lowShelfEnabled = lowShelfEnabledMatch?.groupValues?.get(1)?.toBooleanStrictOrNull() ?: true,
             lowShelfHz = lowShelfHzMatch?.groupValues?.get(1)?.toFloatOrNull()?.coerceIn(20f, 1_000f) ?: 100f,
             lowShelfGainDb = lowShelfGainMatch?.groupValues?.get(1)?.toFloatOrNull()?.coerceIn(-15f, 15f) ?: 0f,
+            highShelfEnabled = highShelfEnabledMatch?.groupValues?.get(1)?.toBooleanStrictOrNull() ?: true,
             highShelfHz = highShelfHzMatch?.groupValues?.get(1)?.toFloatOrNull()?.coerceIn(1_000f, 20_000f) ?: 12000f,
             highShelfGainDb = highShelfGainMatch?.groupValues?.get(1)?.toFloatOrNull()?.coerceIn(-15f, 15f) ?: 0f
         )

@@ -94,6 +94,7 @@ fun SettingsScreen(
         }
     }
     val settings by viewModel.settings.collectAsState()
+    val state by viewModel.state.collectAsState()
     val engine by viewModel.engine.collectAsState()
     val outputDevices by viewModel.outputDevices.collectAsState()
     val checking by viewModel.checking.collectAsState()
@@ -212,6 +213,12 @@ fun SettingsScreen(
                 subtitle = stringResource(R.string.st_profiles_desc),
                 checked = settings.profilesByOutput,
                 onCheckedChange = { viewModel.setProfilesByOutput(it) }
+            )
+            SettingSwitch(
+                title = "AutoPreamp / Headroom automático",
+                subtitle = "Atenúa automáticamente para evitar clipping cuando subes los faders. Desactívalo si quieres el nivel real sin reducción automática.",
+                checked = state.autoPreamp,
+                onCheckedChange = { viewModel.setAutoPreamp(it) }
             )
             SettingSwitch(
                 title = stringResource(R.string.st_haptic_title),

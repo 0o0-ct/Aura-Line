@@ -47,8 +47,10 @@ data class EqFilters(
     val hpfCutoffHz: Float = 25f,
     val lpfEnabled: Boolean = false,
     val lpfCutoffHz: Float = 18000f,
+    val lowShelfEnabled: Boolean = true,
     val lowShelfHz: Float = 100f,
     val lowShelfGainDb: Float = 0f,
+    val highShelfEnabled: Boolean = true,
     val highShelfHz: Float = 12000f,
     val highShelfGainDb: Float = 0f
 )
@@ -289,7 +291,7 @@ data class EqualizerState(
     val effectsEnabled: Boolean = false,
     /** Comparación A/B: procesa la cadena pero con la curva plana. */
     val bypass: Boolean = false,
-    val autoPreamp: Boolean = true,
+    val autoPreamp: Boolean = false,
     val selectedRoute: Int = 0, // 0=speaker, 1=headphones, 2=bluetooth, 3=usb
     val presetName: String = "Plano",
     /** Margen de realce de Graves y Sub-bajo según el perfil de uso activo. */

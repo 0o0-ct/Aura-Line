@@ -355,6 +355,31 @@ export class AudioRepository {
     this.notify();
   }
 
+  public setBass(bassDb: number): void {
+    const margin = this.state.toneBoostMarginDb;
+    this.state = {
+      ...this.state,
+      tone: { ...this.state.tone, bassDb: clampToneDb(bassDb, margin) },
+    };
+    this.notify();
+  }
+
+  public setMid(midDb: number): void {
+    this.state = {
+      ...this.state,
+      tone: { ...this.state.tone, midDb: clampToneDb(midDb, 12) },
+    };
+    this.notify();
+  }
+
+  public setTreble(trebleDb: number): void {
+    this.state = {
+      ...this.state,
+      tone: { ...this.state.tone, trebleDb: clampToneDb(trebleDb, 12) },
+    };
+    this.notify();
+  }
+
   public setSubCutoff(hz: number): void {
     this.state = {
       ...this.state,

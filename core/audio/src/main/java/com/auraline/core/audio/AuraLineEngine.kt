@@ -919,7 +919,7 @@ object AuraLineEngine {
         var gain = 0f
 
         // Low Shelf: refuerzo amplio en graves, con caída suave hacia medios.
-        if (f.lowShelfGainDb != 0f) {
+        if (f.lowShelfEnabled && f.lowShelfGainDb != 0f) {
             val f0 = f.lowShelfHz.coerceIn(20f, 1000f)
             gain += if (centerHz <= f0) {
                 f.lowShelfGainDb
@@ -930,7 +930,7 @@ object AuraLineEngine {
         }
 
         // High Shelf: refuerzo amplio en agudos, con caída suave hacia medios.
-        if (f.highShelfGainDb != 0f) {
+        if (f.highShelfEnabled && f.highShelfGainDb != 0f) {
             val f0 = f.highShelfHz.coerceIn(1000f, 20000f)
             gain += if (centerHz >= f0) {
                 f.highShelfGainDb
@@ -1221,7 +1221,7 @@ object AuraLineEngine {
         if (manager == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
         return runCatching {
             manager.activePlaybackConfigurations.any { config ->
-                config.audioAttributes?.usage == AudioAttributes.USAGE_MEDIA && !config.isMuted
+                config.audioAttributes?.usage == AudioAttributes.USAGE_MEDIA
             }
         }.getOrDefault(false)
     }
@@ -1339,7 +1339,7 @@ object AuraLineEngine {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
         val configs = runCatching { manager.activePlaybackConfigurations }.getOrNull().orEmpty()
         val mediaConfig = configs.firstOrNull { config ->
-            config.audioAttributes?.usage == AudioAttributes.USAGE_MEDIA && !config.isMuted
+            config.audioAttributes?.usage == AudioAttributes.USAGE_MEDIA
         } ?: return null
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
         return runCatching { mediaConfig.audioDeviceInfo?.id }

@@ -57,7 +57,7 @@ object FrequencyResponse {
         if (centerHz <= 0f) return 0f
         var gain = 0f
 
-        if (filters.lowShelfGainDb != 0f) {
+        if (filters.lowShelfEnabled && filters.lowShelfGainDb != 0f) {
             val f0 = filters.lowShelfHz.coerceIn(20f, 1000f)
             gain += if (centerHz <= f0) {
                 filters.lowShelfGainDb
@@ -67,7 +67,7 @@ object FrequencyResponse {
             }
         }
 
-        if (filters.highShelfGainDb != 0f) {
+        if (filters.highShelfEnabled && filters.highShelfGainDb != 0f) {
             val f0 = filters.highShelfHz.coerceIn(1000f, 20_000f)
             gain += if (centerHz >= f0) {
                 filters.highShelfGainDb
@@ -187,11 +187,11 @@ object FrequencyResponse {
         }
     }
 
-    /** Ganancia plana de entrada: preamp menos headroom (0 en bypass A/B). */
+    /** Ganancia plana de entrada: headroom (0 en bypass A/B). El preamp no eleva las 25 bandas. */
     fun flatGainDb(state: EqualizerState, gainsDb: FloatArray, isBluetooth: Boolean): Float {
         if (state.bypass) return 0f
         val peak = gainsDb.maxOfOrNull { it.coerceAtLeast(0f) } ?: 0f
-        return (state.preampDb - headroomDb(state, peak, isBluetooth)).coerceIn(-60f, 36f)
+        return (-headroomDb(state, peak, isBluetooth)).coerceIn(-60f, 36f)
     }
 
     /**
