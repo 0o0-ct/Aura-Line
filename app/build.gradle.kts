@@ -82,6 +82,9 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.9.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.4")
 
+    // Medición de tiempos de frame durante el arrastre de faders (JankStats).
+    implementation("androidx.metrics:metrics-performance:1.0.0-alpha04")
+
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     implementation("androidx.appcompat:appcompat:1.6.1")
     implementation("com.google.android.material:material:1.11.0")

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -50,6 +51,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -123,12 +125,48 @@ fun AdjustScreen(viewModel: AuraLineViewModel) {
 
     val selectedBand = state.bands.firstOrNull { it.id == selectedBandId } ?: state.bands.firstOrNull()
 
-    var isDraggingFader by remember { mutableStateOf(false) }
+    // Un único ScrollState para toda la pantalla: al tocar un fader solo cambia `enabled`,
+    // no se añade/quita el modifier (evita recomposición, relayouteo y reinicio del scroll).
+    val pageScrollState = rememberScrollState()
+    var faderTouchActive by remember { mutableStateOf(false) }
+    val onFaderTouch = remember { { active: Boolean -> faderTouchActive = active } }
+    val selectBand = remember { { id: Int -> selectedBandId = id } }
+    val onSetBandGain = remember(viewModel) { { id: Int, gain: Float -> viewModel.setBandGain(id, gain) } }
+    val onResetBand = remember(viewModel) { { id: Int -> viewModel.resetBand(id) } }
+    val onGroupGain = remember(viewModel) {
+        { region: com.auraline.core.domain.AcousticRegion, delta: Float ->
+            viewModel.setBandGroupGainOffset(region, delta)
+        }
+    }
+    val onResetGroup = remember(viewModel) {
+        { region: com.auraline.core.domain.AcousticRegion -> viewModel.resetBandGroup(region) }
+    }
+
+    // Snapshot estable del banco: mientras se arrastra NO se recompone (el pulgar se mueve
+    // con estado local); el panel lee el valor en vivo y el banco se actualiza al soltar.
+    var bandsSnapshot by remember { mutableStateOf(state.bands) }
+    var liveGain by remember { mutableFloatStateOf(state.bands.firstOrNull()?.gainDb ?: 0f) }
+    var liveBandId by remember { mutableStateOf<Int?>(null) }
+    val onLiveValue = remember {
+        { value: Float ->
+            liveGain = value
+            liveBandId = selectedBandId
+            Unit
+        }
+    }
+    LaunchedEffect(state.bands, faderTouchActive) {
+        if (!faderTouchActive) bandsSnapshot = state.bands
+    }
+    val displayedBand = if (faderTouchActive && liveBandId == selectedBand?.id && selectedBand != null) {
+        selectedBand.copy(gainDb = liveGain)
+    } else {
+        selectedBand
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .then(if (isDraggingFader) Modifier else Modifier.verticalScroll(rememberScrollState()))
+            .verticalScroll(pageScrollState, enabled = !faderTouchActive)
             .padding(horizontal = 16.dp)
             .padding(top = LocalHeaderHeight.current + 12.dp, bottom = LocalBottomBarHeight.current + 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -207,22 +245,23 @@ fun AdjustScreen(viewModel: AuraLineViewModel) {
                         state = state,
                         sampleRateHz = if (engine.sampleRateHz > 0) engine.sampleRateHz.toFloat() else 48_000f,
                         selectedBandId = selectedBand?.id,
-                        onSelectBand = { selectedBandId = it },
-                        onSetBandGain = { id, gain -> viewModel.setBandGain(id, gain) },
-                        onResetBand = { viewModel.resetBand(it) }
+                        onSelectBand = selectBand,
+                        onSetBandGain = onSetBandGain,
+                        onResetBand = onResetBand
                     )
                 }
                 Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                     FadersRowView(
-                        state = state,
+                        bands = bandsSnapshot,
+                        gainRangeDb = state.gainRangeDb,
                         selectedBandId = selectedBand?.id,
-                        onSelectBand = { selectedBandId = it },
-                        onSetBandGain = { id, gain -> viewModel.setBandGain(id, gain) },
-                        onResetBand = { viewModel.resetBand(it) },
-                        onGroupGain = { region, delta -> viewModel.setBandGroupGainOffset(region, delta) },
-                        onResetGroup = { region -> viewModel.resetBandGroup(region) },
-                        onDragStart = { isDraggingFader = true },
-                        onDragEnd = { isDraggingFader = false }
+                        onSelectBand = selectBand,
+                        onSetBandGain = onSetBandGain,
+                        onResetBand = onResetBand,
+                        onGroupGain = onGroupGain,
+                        onResetGroup = onResetGroup,
+                        onFaderTouch = onFaderTouch,
+                        onLiveValue = onLiveValue
                     )
                 }
             }
@@ -237,9 +276,9 @@ fun AdjustScreen(viewModel: AuraLineViewModel) {
                         state = state,
                         sampleRateHz = if (engine.sampleRateHz > 0) engine.sampleRateHz.toFloat() else 48_000f,
                         selectedBandId = selectedBand?.id,
-                        onSelectBand = { selectedBandId = it },
-                        onSetBandGain = { id, gain -> viewModel.setBandGain(id, gain) },
-                        onResetBand = { viewModel.resetBand(it) }
+                        onSelectBand = selectBand,
+                        onSetBandGain = onSetBandGain,
+                        onResetBand = onResetBand
                     )
                 }
             } else {
@@ -249,15 +288,16 @@ fun AdjustScreen(viewModel: AuraLineViewModel) {
                         .height(360.dp)
                 ) {
                     FadersRowView(
-                        state = state,
+                        bands = bandsSnapshot,
+                        gainRangeDb = state.gainRangeDb,
                         selectedBandId = selectedBand?.id,
-                        onSelectBand = { selectedBandId = it },
-                        onSetBandGain = { id, gain -> viewModel.setBandGain(id, gain) },
-                        onResetBand = { viewModel.resetBand(it) },
-                        onGroupGain = { region, delta -> viewModel.setBandGroupGainOffset(region, delta) },
-                        onResetGroup = { region -> viewModel.resetBandGroup(region) },
-                        onDragStart = { isDraggingFader = true },
-                        onDragEnd = { isDraggingFader = false }
+                        onSelectBand = selectBand,
+                        onSetBandGain = onSetBandGain,
+                        onResetBand = onResetBand,
+                        onGroupGain = onGroupGain,
+                        onResetGroup = onResetGroup,
+                        onFaderTouch = onFaderTouch,
+                        onLiveValue = onLiveValue
                     )
                 }
             }
@@ -266,35 +306,39 @@ fun AdjustScreen(viewModel: AuraLineViewModel) {
         // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
         // HOJA/PANEL INFERIOR DE INSPECCIÓN Y AJUSTE FINO DE LA BANDA SELECCIONADA
         // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-        if (selectedBand != null) {
+        if (displayedBand != null) {
             SelectedBandInspectorCard(
-                band = selectedBand,
+                band = displayedBand,
                 gainRangeDb = state.gainRangeDb,
-                onGainChanged = { viewModel.setBandGain(selectedBand.id, it) },
-                onToggleEnabled = { viewModel.setBandEnabled(selectedBand.id, it) },
-                onReset = { viewModel.resetBand(selectedBand.id) }
+                onGainChanged = { viewModel.setBandGain(displayedBand!!.id, it) },
+                onToggleEnabled = { viewModel.setBandEnabled(displayedBand!!.id, it) },
+                onReset = { viewModel.resetBand(displayedBand!!.id) }
             )
         }
 
         // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
         // PREAMPLIFICADOR Y PROTECCIÓN AUTOHEADROOM - Sección "Ajustar"
         // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-        PreampControlCard(
-            state = state,
-            onSetPreamp = { haptic(); viewModel.setPreamp(it) },
-            onToggleAutoPreamp = { haptic(); viewModel.setAutoPreamp(it) }
-        )
+        key(state.preampDb, state.autoPreamp) {
+            PreampControlCard(
+                state = state,
+                onSetPreamp = { haptic(); viewModel.setPreamp(it) },
+                onToggleAutoPreamp = { haptic(); viewModel.setAutoPreamp(it) }
+            )
+        }
 
         // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
         // SECCIÓN DE TONO RÁPIDO - Sección "Sonido"
         // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-        ToneSectionCard(
-            state = state,
-            expanded = showToneSection,
-            onToggleExpanded = { showToneSection = !showToneSection },
-            onSetTone = { bass, mid, treble -> haptic(); viewModel.setTone(bass, mid, treble) },
-            onSetSubBass = { haptic(); viewModel.setSubBass(it) }
-        )
+        key(state.tone, showToneSection) {
+            ToneSectionCard(
+                state = state,
+                expanded = showToneSection,
+                onToggleExpanded = { showToneSection = !showToneSection },
+                onSetTone = { bass, mid, treble -> haptic(); viewModel.setTone(bass, mid, treble) },
+                onSetSubBass = { haptic(); viewModel.setSubBass(it) }
+            )
+        }
     }
 
     if (showPresetSheet) {
@@ -638,81 +682,90 @@ private fun findNearestBand(
  */
 @Composable
 private fun FadersRowView(
-    state: EqualizerState,
+    bands: List<EqBand>,
+    gainRangeDb: Float,
     selectedBandId: Int?,
     onSelectBand: (Int) -> Unit,
     onSetBandGain: (Int, Float) -> Unit,
     onResetBand: (Int) -> Unit,
     onGroupGain: (com.auraline.core.domain.AcousticRegion, Float) -> Unit = { _, _ -> },
     onResetGroup: (com.auraline.core.domain.AcousticRegion) -> Unit = { },
-    onDragStart: () -> Unit = {},
-    onDragEnd: () -> Unit = {}
+    onFaderTouch: (Boolean) -> Unit = {},
+    onLiveValue: (Float) -> Unit = {}
 ) {
     val colors = AuraTheme.colors
     val scrollState = rememberScrollState()
     val haptic = hapticFeedback()
     val scope = rememberCoroutineScope()
+    // Callbacks estables: sin ellos, cada evento de arrastre recompone los 25 faders.
+    val faderInteractionStart = remember(onFaderTouch) { { onFaderTouch(true) } }
+    val faderInteractionEnd = remember(onFaderTouch) { { onFaderTouch(false) } }
+    // Modificadores estables: evitan re-medir el banco de 25 faders en cada evento.
+    val surfaceModifier = remember { Modifier.fillMaxSize() }
+    val columnModifier = remember { Modifier.fillMaxSize() }
+    val bankRowModifier = remember(scrollState) {
+        Modifier.fillMaxSize().horizontalScroll(scrollState).padding(vertical = 10.dp)
+    }
+    val lineCanvasModifier = remember { Modifier.fillMaxSize() }
+    val miniRowModifier = remember { Modifier.fillMaxWidth().height(24.dp) }
+    val chipsRowModifier = remember { Modifier.fillMaxWidth() }
 
     AuraSurface(
         depth = AuraDepth.Raised,
-        modifier = Modifier.fillMaxSize()
+        modifier = surfaceModifier
     ) {
         Column(
-            modifier = Modifier.fillMaxSize(),
+            modifier = columnModifier,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             // Minimapa: tira de 25 bandas en miniatura
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(24.dp),
+                modifier = miniRowModifier,
                 horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                state.bands.forEachIndexed { index, band ->
+                bands.forEachIndexed { index, band ->
                     val isSelected = band.id == selectedBandId
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(
-                                if (isSelected) colors.accent else colors.surfaceElevated,
-                                RoundedCornerShape(2.dp)
-                            )
-                            .clickable {
-                                haptic()
-                                onSelectBand(band.id)
-                                scope.launch { scrollState.scrollTo(index * 74) }
-                            }
+                    val onMiniClick = remember(index, band.id, haptic, onSelectBand, scrollState, scope) {
+                        {
+                            haptic()
+                            onSelectBand(band.id)
+                            scope.launch { scrollState.scrollTo(index * 74) }
+                            Unit
+                        }
+                    }
+                    // Cada banda pinta su propia ganancia (no solo la seleccionada).
+                    MiniBandItem(
+                        isSelected = isSelected,
+                        gainFraction = (abs(band.gainDb) / gainRangeDb.coerceAtLeast(1f)).coerceIn(0f, 1f),
+                        isPositive = band.gainDb >= 0f,
+                        onClick = onMiniClick
                     )
                 }
             }
-
             // Chips por región espectral (Sub / Graves / Medios / Agudos)
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = chipsRowModifier,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                listOf(
-                    "Sub" to com.auraline.core.domain.AcousticRegion.SUBBASS,
-                    "Graves" to com.auraline.core.domain.AcousticRegion.DEEP_BASS,
-                    "Medios" to com.auraline.core.domain.AcousticRegion.MID,
-                    "Agudos" to com.auraline.core.domain.AcousticRegion.TREBLE
-                ).forEach { (label, region) ->
-                    SelectableChip(
-                        text = label,
-                        selected = false,
-                        onClick = {
+                val regionChips = remember(haptic, onGroupGain) {
+                    listOf(
+                        "Sub" to com.auraline.core.domain.AcousticRegion.SUBBASS,
+                        "Graves" to com.auraline.core.domain.AcousticRegion.DEEP_BASS,
+                        "Medios" to com.auraline.core.domain.AcousticRegion.MID,
+                        "Agudos" to com.auraline.core.domain.AcousticRegion.TREBLE
+                    ).map { (label, region) ->
+                        label to {
                             haptic()
                             onGroupGain(region, 0f)
+                            Unit
                         }
-                    )
+                    }
                 }
-                SelectableChip(
-                    text = "Reset grupo",
-                    icon = Icons.Rounded.RestartAlt,
-                    selected = false,
-                    onClick = {
+                regionChips.forEach { (label, onClick) ->
+                    SelectableChip(text = label, selected = false, onClick = onClick)
+                }
+                val onResetAllGroups = remember(haptic, onResetGroup) {
+                    {
                         haptic()
                         listOf(
                             com.auraline.core.domain.AcousticRegion.SUBBASS,
@@ -720,10 +773,16 @@ private fun FadersRowView(
                             com.auraline.core.domain.AcousticRegion.MID,
                             com.auraline.core.domain.AcousticRegion.TREBLE
                         ).forEach { onResetGroup(it) }
+                        Unit
                     }
+                }
+                SelectableChip(
+                    text = "Reset grupo",
+                    icon = Icons.Rounded.RestartAlt,
+                    selected = false,
+                    onClick = onResetAllGroups
                 )
             }
-
             // Banco de faders con línea de 0 dB
             Box(
                 modifier = Modifier
@@ -731,14 +790,11 @@ private fun FadersRowView(
                     .weight(1f)
             ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .horizontalScroll(scrollState)
-                        .padding(vertical = 10.dp),
+                    modifier = bankRowModifier,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    state.bands.forEach { band ->
+                    bands.forEach { band ->
                         // key(band.id) + callbacks estables => arrastrar un fader no recompone los otros 24.
                         key(band.id) {
                             val isSelected = band.id == selectedBandId
@@ -747,8 +803,8 @@ private fun FadersRowView(
                             } else {
                                 "${band.frequencyHz.toInt()}"
                             }
-                            val bandGainRange = remember(state.gainRangeDb) {
-                                -state.gainRangeDb..state.gainRangeDb
+                            val bandGainRange = remember(gainRangeDb) {
+                                -gainRangeDb..gainRangeDb
                             }
                             val onGainChange = remember(onSetBandGain, band.id) {
                                 { gain: Float -> onSetBandGain(band.id, gain) }
@@ -756,55 +812,33 @@ private fun FadersRowView(
                             val onBandReset = remember(onResetBand, band.id) {
                                 { onResetBand(band.id) }
                             }
-
-                            Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(
-                                    if (isSelected) colors.accent.copy(alpha = 0.15f) else Color.Transparent,
-                                    RoundedCornerShape(12.dp)
-                                )
-                                .border(
-                                    if (isSelected) 1.5.dp else 1.dp,
-                                    if (isSelected) colors.accent.copy(alpha = 0.4f) else colors.outline.copy(alpha = 0.2f),
-                                    RoundedCornerShape(12.dp)
-                                )
-                                .clickable {
+                            val onBandColumnClick = remember(haptic, onSelectBand, band.id) {
+                                {
                                     haptic()
                                     onSelectBand(band.id)
                                 }
-                                .padding(horizontal = 4.dp, vertical = 6.dp)
-                        ) {
-                            Text(
-                                text = "%.1f dB".format(band.gainDb),
-                                color = if (isSelected) colors.accent else colors.textSecondary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1
-                            )
-                            AuraBandFader(
-                                value = band.gainDb,
-                                valueRange = bandGainRange,
-                                onValueChange = onGainChange,
-                                onReset = onBandReset,
-                                label = labelText,
-                                onDragStart = onDragStart,
-                                onDragEnd = onDragEnd
-                            )
-                                Text(
-                                    text = labelText,
-                                    color = if (isSelected) colors.accent else colors.textSecondary,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1
-                                )
                             }
+                            val onBandSelect = remember(onSelectBand, band.id) {
+                                { onSelectBand(band.id) }
+                            }
+
+                            FaderColumnItem(
+                                gainDb = band.gainDb,
+                                labelText = labelText,
+                                isSelected = isSelected,
+                                bandGainRange = bandGainRange,
+                                onGainChange = onGainChange,
+                                onBandReset = onBandReset,
+                                onBandColumnClick = onBandColumnClick,
+                                onBandSelect = onBandSelect,
+                                onLiveValue = onLiveValue,
+                                onInteractionStart = faderInteractionStart,
+                                onInteractionEnd = faderInteractionEnd
+                            )
                         }
                     }
                 // Línea de 0 dB a lo largo del banco
-                Canvas(modifier = Modifier.fillMaxSize()) {
+                Canvas(modifier = lineCanvasModifier) {
                     val centerY = size.height / 2f
                     drawLine(
                         color = colors.outline.copy(alpha = 0.5f),
@@ -818,6 +852,93 @@ private fun FadersRowView(
     }
 }
 }
+
+/** Celda del minimapa: componente skippable (parámetros primitivos) para no recompondner las 25 al arrastrar. */
+@Composable
+private fun RowScope.MiniBandItem(
+    isSelected: Boolean,
+    gainFraction: Float,
+    isPositive: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = AuraTheme.colors
+    Box(
+        modifier = Modifier
+            .weight(1f)
+            .fillMaxHeight()
+            .clip(RoundedCornerShape(2.dp))
+            .background(colors.surfaceElevated, RoundedCornerShape(2.dp))
+            .then(
+                if (isSelected) Modifier.border(1.5.dp, colors.accent, RoundedCornerShape(2.dp))
+                else Modifier
+            )
+            .clickable(onClick = onClick)
+    ) {
+        Box(
+            modifier = Modifier
+                .align(if (isPositive) Alignment.TopCenter else Alignment.BottomCenter)
+                .fillMaxWidth()
+                .fillMaxHeight(gainFraction)
+                .background(if (isPositive) colors.accent else colors.warning)
+        )
+    }
+}
+
+/** Columna de un fader: aislada para que el arrastre no recomponga las otras 24 bandas. */
+@Composable
+private fun FaderColumnItem(
+    gainDb: Float,
+    labelText: String,
+    isSelected: Boolean,
+    bandGainRange: ClosedFloatingPointRange<Float>,
+    onGainChange: (Float) -> Unit,
+    onBandReset: () -> Unit,
+    onBandColumnClick: () -> Unit,
+    onBandSelect: () -> Unit,
+    onLiveValue: (Float) -> Unit,
+    onInteractionStart: () -> Unit,
+    onInteractionEnd: () -> Unit
+) {
+    val colors = AuraTheme.colors
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(
+                if (isSelected) colors.accent.copy(alpha = 0.15f) else Color.Transparent,
+                RoundedCornerShape(12.dp)
+            )
+            .border(
+                if (isSelected) 1.5.dp else 1.dp,
+                if (isSelected) colors.accent.copy(alpha = 0.4f) else colors.outline.copy(alpha = 0.2f),
+                RoundedCornerShape(12.dp)
+            )
+            .clickable(onClick = onBandColumnClick)
+            .padding(horizontal = 4.dp, vertical = 6.dp)
+    ) {
+        Text(
+            text = "%.1f dB".format(gainDb),
+            color = if (isSelected) colors.accent else colors.textSecondary,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1
+        )
+        AuraBandFader(
+            value = gainDb,
+            valueRange = bandGainRange,
+            onValueChange = onGainChange,
+            onReset = onBandReset,
+            label = labelText,
+            // Selección en el primer toque, antes de que empiece el arrastre.
+            onSelect = onBandSelect,
+            onLiveValue = onLiveValue,
+            onInteractionStart = onInteractionStart,
+            onInteractionEnd = onInteractionEnd
+        )
+    }
+}
+
 /**
  * Tarjeta de inspección y ajuste fino de la banda seleccionada.
  * Tarjeta visualmente distinta con estilo propio.
@@ -891,25 +1012,25 @@ private fun SelectedBandInspectorCard(
                 }
             }
 
-            // Fila 2: Ajuste fino de ganancia con botones +/- 0.5 dB
-            Row(
+            // Fila 2: ajuste fino VISIBLE con botones ± 0,1 dB (no hay sensibilidad oculta).
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
                     .background(colors.neumorphicCavity)
                     .border(1.dp, colors.outline.copy(alpha = 0.2f), RoundedCornerShape(14.dp))
                     .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(
                         onClick = {
                             haptic()
-                            onGainChanged((band.gainDb - 0.5f).coerceIn(-gainRangeDb, gainRangeDb))
+                            onGainChanged((band.gainDb - 0.1f).coerceIn(-gainRangeDb, gainRangeDb))
                         },
                         modifier = Modifier
                             .size(40.dp)
@@ -918,7 +1039,7 @@ private fun SelectedBandInspectorCard(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Remove,
-                            contentDescription = "Bajar 0.5 dB",
+                            contentDescription = "Bajar 0.1 dB",
                             tint = colors.textPrimary
                         )
                     }
@@ -928,14 +1049,14 @@ private fun SelectedBandInspectorCard(
                         color = colors.textPrimary,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
-                        modifier = Modifier.width(80.dp),
+                        modifier = Modifier.width(76.dp),
                         textAlign = TextAlign.Center
                     )
 
                     IconButton(
                         onClick = {
                             haptic()
-                            onGainChanged((band.gainDb + 0.5f).coerceIn(-gainRangeDb, gainRangeDb))
+                            onGainChanged((band.gainDb + 0.1f).coerceIn(-gainRangeDb, gainRangeDb))
                         },
                         modifier = Modifier
                             .size(40.dp)
@@ -944,21 +1065,27 @@ private fun SelectedBandInspectorCard(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Add,
-                            contentDescription = "Subir 0.5 dB",
+                            contentDescription = "Subir 0.1 dB",
                             tint = colors.textPrimary
                         )
                     }
                 }
 
-                SelectableChip(
-                    text = "Restablecer",
-                    icon = Icons.Rounded.RestartAlt,
-                    selected = abs(band.gainDb) < 0.05f,
-                    onClick = {
-                        haptic()
-                        onReset()
-                    }
-                )
+                // En su propia fila para que «Restablecer» no se corte en pantallas estrechas.
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    SelectableChip(
+                        text = "Restablecer",
+                        icon = Icons.Rounded.RestartAlt,
+                        selected = abs(band.gainDb) < 0.05f,
+                        onClick = {
+                            haptic()
+                            onReset()
+                        }
+                    )
+                }
             }
         }
     }

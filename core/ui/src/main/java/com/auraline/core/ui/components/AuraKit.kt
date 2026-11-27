@@ -4,8 +4,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,7 +20,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
@@ -40,10 +36,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -213,14 +212,11 @@ fun AuraStatusPill(
 /** Umbral (dB) para imantar el pulgar exactamente a 0 dB al soltar. */
 private const val SNAP_TO_ZERO_DB = 0.05f
 
-/** Máx. una llamada a setBandGain cada ~30 ms mientras se arrastra; el final siempre se envía. */
-private const val EMIT_THROTTLE_MS = 30L
-
-/** Paso del ajuste fino. */
+/** Paso del ajuste fino visible y permanente (±0,1 dB). */
 private const val FINE_STEP_DB = 0.1f
 
-/** Sensibilidad reducida al mantener pulsado (1/4). */
-private const val FINE_SENSITIVITY = 0.25f
+/** Agrupación de escrituras al ViewModel durante el arrastre (el panel se actualiza siempre). */
+private const val COMMIT_THROTTLE_MS = 30L
 
 @Composable
 fun AuraBandFader(
@@ -230,12 +226,16 @@ fun AuraBandFader(
     onReset: () -> Unit,
     modifier: Modifier = Modifier,
     label: String = "Fader",
+    onSelect: () -> Unit = {},
+    onLiveValue: (Float) -> Unit = {},
+    onInteractionStart: () -> Unit = {},
+    onInteractionEnd: () -> Unit = {},
     onDragStart: () -> Unit = {},
     onDragEnd: () -> Unit = {}
 ) {
     val colors = AuraTheme.colors
     val haptic = hapticFeedback()
-    val view = LocalView.current
+    val touchSlop = LocalViewConfiguration.current.touchSlop
     val activeTrackBrush = remember(colors.accent) {
         Brush.verticalGradient(listOf(colors.accent, colors.accent.copy(alpha = 0.45f)))
     }
@@ -255,6 +255,10 @@ fun AuraBandFader(
 
     // Capturas vivas para no leer valores obsoletos dentro del gesto.
     val currentOnValueChange by rememberUpdatedState(onValueChange)
+    val currentOnSelect by rememberUpdatedState(onSelect)
+    val currentOnLiveValue by rememberUpdatedState(onLiveValue)
+    val currentOnInteractionStart by rememberUpdatedState(onInteractionStart)
+    val currentOnInteractionEnd by rememberUpdatedState(onInteractionEnd)
     val currentOnDragStart by rememberUpdatedState(onDragStart)
     val currentOnDragEnd by rememberUpdatedState(onDragEnd)
     val currentTrackHeight by rememberUpdatedState(trackHeight)
@@ -263,31 +267,41 @@ fun AuraBandFader(
     val currentRange by rememberUpdatedState(range)
     val currentZeroValue by rememberUpdatedState(zeroValue)
 
-    // Ajuste fino: mantener pulsado => sensibilidad 1/4. Botones ±0,1 dB siempre visibles.
-    var fineMode by remember { mutableStateOf(false) }
-    val lastEmitMs = remember { java.util.concurrent.atomic.AtomicLong(0L) }
+    /**
+     * Emite en CADA evento de movimiento: el panel de «Banda seleccionada» lee el mismo
+     * estado que el pulgar (±0,1 dB). Cuantizar a décimas hace que el dB mostrado y la
+     * posición del tirador coincidan exactamente. La persistencia ya no va por aquí.
+     */
+    val lastCommitMs = remember { java.util.concurrent.atomic.AtomicLong(0L) }
 
-    // Limita las llamadas a setBandGain a una cada ~30 ms; el valor final se envía siempre al soltar.
-    fun emitThrottled(v: Float) {
-        val now = android.os.SystemClock.uptimeMillis()
-        val prev = lastEmitMs.get()
-        if (now - prev >= EMIT_THROTTLE_MS) {
-            lastEmitMs.set(now)
-            currentOnValueChange(v)
-        }
-    }
-
-    fun emitFinal(v: Float) {
-        lastEmitMs.set(android.os.SystemClock.uptimeMillis())
-        currentOnValueChange(v)
-    }
-
-    fun applyValue(v: Float, forceFinal: Boolean = false) {
+    fun emit(v: Float, forceCommit: Boolean = false) {
         val clamped = v.coerceIn(currentRangeStart, currentRangeEnd)
-        if (clamped != localValue) {
-            localValue = clamped            // estado local inmediato: el tirador sigue al dedo 1:1
-            if (forceFinal) emitFinal(clamped) else emitThrottled(clamped)
+        val stepped = (clamped * 10f).roundToInt() / 10f
+        val quantized = stepped.coerceIn(currentRangeStart, currentRangeEnd)
+        if (quantized != localValue) {
+            localValue = quantized
+            // El panel siempre ve el valor exacto (sincronía ±0,1 dB durante todo el gesto).
+            currentOnLiveValue(quantized)
+            // El estado del ViewModel (y por tanto la persistencia) se agrupa a ~30 ms;
+            // al soltar y en los botones ±0,1 dB se envía siempre.
+            val now = android.os.SystemClock.uptimeMillis()
+            if (forceCommit || now - lastCommitMs.get() >= COMMIT_THROTTLE_MS) {
+                lastCommitMs.set(now)
+                currentOnValueChange(quantized)
+            }
         }
+    }
+
+    fun finishDrag() {
+        // Imán a 0 dB + commit final SIEMPRE (aunque el último evento no superara el throttle).
+        val finalValue = if (abs(localValue) < SNAP_TO_ZERO_DB) currentZeroValue else localValue
+        localValue = finalValue
+        currentOnLiveValue(finalValue)
+        lastCommitMs.set(android.os.SystemClock.uptimeMillis())
+        currentOnValueChange(finalValue)
+        isDragging = false
+        haptic()
+        currentOnDragEnd()
     }
 
     Column(
@@ -298,56 +312,72 @@ fun AuraBandFader(
                 stateDescription = "%.1f dB".format(value)
             },
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Box(
             modifier = Modifier
-                // Pista mínima 220 dp: no se recorta y ±36 dB sigue siendo manejable.
-                .heightIn(min = 220.dp)
-                .fillMaxHeight()
+                // Altura fija: el fader no ocupa todo el alto y la frecuencia queda visible debajo.
+                .height(200.dp)
                 .width(48.dp)
                 .onSizeChanged { trackHeight = it.height.toFloat().coerceAtLeast(1f) }
-                .pointerInput(Unit) {
-                    // Mantener pulsado (sin soltar) => ajuste fino a 1/4 de sensibilidad.
-                    detectTapGestures(onLongPress = { fineMode = true })
-                }
-                .pointerInput(rangeStart, rangeEnd) {
-                    detectVerticalDragGestures(
-                        onDragStart = {
-                            isDragging = true
-                            // Impide que el scroll vertical/horizontal del padre robe el gesto del fader.
-                            view.parent?.requestDisallowInterceptTouchEvent(true)
-                            currentOnDragStart()
-                        },
-                        onVerticalDrag = { change, dragAmount ->
-                            change.consume()
-                            // dragAmount > 0 = dedo hacia abajo => reducir ganancia.
-                            val sensitivity = if (fineMode) FINE_SENSITIVITY else 1f
-                            val next = localValue - (dragAmount / currentTrackHeight) * currentRange * sensitivity
-                            applyValue(next)
-                        },
-                        onDragEnd = {
-                            // Imán a 0 dB: suelta cerca del centro => exactamente 0 dB. Valor final siempre enviado.
-                            if (abs(localValue) < SNAP_TO_ZERO_DB) {
-                                localValue = currentZeroValue
-                                emitFinal(currentZeroValue)
-                            } else {
-                                emitFinal(localValue)
+                .pointerInput(rangeStart, rangeEnd, touchSlop) {
+                    awaitPointerEventScope {
+                        gestureLoop@ while (true) {
+                        val down = awaitPointerEvent(PointerEventPass.Initial)
+                            .changes.firstOrNull { change ->
+                                change.pressed && !change.isConsumed &&
+                                    change.position.x >= 0f && change.position.x <= size.width &&
+                                    change.position.y >= 0f && change.position.y <= size.height
+                            } ?: continue@gestureLoop
+                        // Solo el fader tocado consume el down: los otros 24 no deben
+                        // seleccionar bandas ni emitir valores en cada evento de movimiento.
+                        down.consume()
+                        val pointerId = down.id
+                        val startX = down.position.x
+                        val startY = down.position.y
+
+                        // Primer toque: seleccionar la banda y bloquear el scroll de la página
+                        // (enabled = false, conservando el ScrollState).
+                        currentOnSelect()
+                        currentOnInteractionStart()
+
+                        var dragging = false
+                        var lastY = startY
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                                if (!change.pressed) break
+
+                                val totalDx = change.position.x - startX
+                                val totalDy = change.position.y - startY
+                                if (!dragging) {
+                                    // El fader solo se queda el gesto cuando manda el eje vertical.
+                                    if (abs(totalDy) > abs(totalDx) && abs(totalDy) >= touchSlop) {
+                                        dragging = true
+                                        isDragging = true
+                                        lastY = change.position.y
+                                        currentOnDragStart()
+                                    } else {
+                                        // Movimiento horizontal: se lo dejamos al banco de faders.
+                                        continue
+                                    }
+                                }
+
+                                // Consumir en la pasada Initial. Los scrolls del padre detectan
+                                // el gesto en Main y ven el evento consumido => se cancelan.
+                                change.consume()
+                                val deltaY = change.position.y - lastY
+                                lastY = change.position.y
+                                // dragAmount > 0 = dedo hacia abajo => reducir ganancia.
+                                emit(localValue - (deltaY / currentTrackHeight) * currentRange)
                             }
-                            isDragging = false
-                            fineMode = false
-                            view.parent?.requestDisallowInterceptTouchEvent(false)
-                            haptic()
-                            currentOnDragEnd()
-                        },
-                        onDragCancel = {
-                            emitFinal(localValue)
-                            isDragging = false
-                            fineMode = false
-                            view.parent?.requestDisallowInterceptTouchEvent(false)
-                            currentOnDragEnd()
+                        } finally {
+                            if (dragging) finishDrag()
+                            currentOnInteractionEnd()
                         }
-                    )
+                        }
+                    }
                 },
             contentAlignment = Alignment.Center
         ) {
@@ -426,7 +456,7 @@ fun AuraBandFader(
         ) {
             FineStepButton(
                 label = "−",
-                onClick = { applyValue(localValue - FINE_STEP_DB, forceFinal = true); haptic() }
+                onClick = { emit(localValue - FINE_STEP_DB, forceCommit = true); haptic() }
             )
             Text(
                 text = "0,1 dB",
@@ -436,7 +466,7 @@ fun AuraBandFader(
             )
             FineStepButton(
                 label = "+",
-                onClick = { applyValue(localValue + FINE_STEP_DB, forceFinal = true); haptic() }
+                onClick = { emit(localValue + FINE_STEP_DB, forceCommit = true); haptic() }
             )
         }
     }

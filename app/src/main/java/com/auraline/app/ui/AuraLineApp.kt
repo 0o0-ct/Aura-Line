@@ -1,6 +1,7 @@
 package com.auraline.app.ui
 
 import android.Manifest
+import android.app.Activity
 import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
@@ -40,6 +41,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -114,6 +116,10 @@ fun AuraLineApp(viewModel: AuraLineViewModel) {
     val settings by viewModel.settings.collectAsState()
     val engine by viewModel.engine.collectAsState()
     val context = LocalContext.current
+    DisposableEffect(Unit) {
+        (context as? Activity)?.let { FaderJankMonitor.install(it) }
+        onDispose { }
+    }
     val snackbar = remember { SnackbarHostState() }
     val haptic = hapticFeedback()
     val scope = rememberCoroutineScope()
