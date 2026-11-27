@@ -21,6 +21,10 @@ import kotlin.math.max
  * esa equivalencia.
  */
 object FrequencyResponse {
+    enum class ResponseModel {
+        ANDROID_DYNAMICS_PROCESSING,
+        NATIVE_BIQUAD
+    }
     const val MIN_HZ: Float = 20f
     const val MAX_HZ: Float = 20_000f
 
@@ -157,11 +161,26 @@ object FrequencyResponse {
         return (base + filters + tone).coerceIn(-MAX_BAND_GAIN_DB, MAX_BAND_GAIN_DB)
     }
 
-    /** Ganancia efectiva de cada banda de la rejilla, lista para dibujar. */
+    /** Bandas que el motor activa para `numBands`, completando entradas ausentes con la rejilla base. */
+    fun activeBands(state: EqualizerState, bands: List<EqBand>): List<EqBand> {
+        val count = state.numBands.coerceIn(20, 25)
+        val defaults = generateEqualizerBands(count)
+        return List(count) { index ->
+            val band = bands.getOrNull(index)
+            when {
+                band == null -> defaults[index]
+                band.frequencyHz <= 0f -> band.copy(frequencyHz = defaults[index].frequencyHz)
+                else -> band
+            }
+        }
+    }
+
+    /** Ganancia efectiva de cada banda activa de la rejilla, lista para dibujar o procesar. */
     fun effectiveBandGains(state: EqualizerState, bands: List<EqBand>): FloatArray {
         val eqActive = !state.bypass && state.modules.equalizer
-        return FloatArray(bands.size) { index ->
-            val band = bands[index]
+        val activeBands = activeBands(state, bands)
+        return FloatArray(activeBands.size) { index ->
+            val band = activeBands[index]
             val base = if (band.enabled) band.gainDb else 0f
             preEqBandGainDb(state, base, band.frequencyHz, eqActive)
         }
@@ -187,16 +206,16 @@ object FrequencyResponse {
         }
     }
 
-    /** Ganancia plana de entrada: headroom (0 en bypass A/B). El preamp no eleva las 25 bandas. */
+    /** Ganancia global de entrada: preamp manual menos headroom, aplicado una sola vez. */
     fun flatGainDb(state: EqualizerState, gainsDb: FloatArray, isBluetooth: Boolean): Float {
         if (state.bypass) return 0f
         val peak = gainsDb.maxOfOrNull { it.coerceAtLeast(0f) } ?: 0f
-        return (-headroomDb(state, peak, isBluetooth)).coerceIn(-60f, 36f)
+        return (state.preampDb - headroomDb(state, peak, isBluetooth)).coerceIn(-60f, 36f)
     }
 
     /**
-     * Magnitud de un biquad peaking RBJ en dB. Se respeta la frecuencia de
-     * muestreo real del motor en lugar de asumir 48 kHz fijos.
+     * Magnitud de un biquad peaking RBJ en dB, utilizada por el backend Oboe.
+     * Se respeta la frecuencia de muestreo real en lugar de asumir 48 kHz fijos.
      */
     fun peakingMagnitudeDb(
         frequencyHz: Float,
@@ -208,9 +227,11 @@ object FrequencyResponse {
         if (abs(gainDb) < 0.05f) return 0f
         val fs = if (sampleRateHz > 1000f) sampleRateHz else 48_000f
         val a = Math.pow(10.0, gainDb / 40.0)
-        val w0 = 2.0 * Math.PI * centerHz / fs
-        val w = 2.0 * Math.PI * frequencyHz.coerceAtMost(fs * 0.49f) / fs
-        val alpha = Math.sin(w0) / (2.0 * q.coerceAtLeast(0.1f))
+        val safeCenterHz = centerHz.coerceIn(10f, fs * 0.49f)
+        val w0 = 2.0 * Math.PI * safeCenterHz / fs
+        val safeFrequencyHz = frequencyHz.coerceIn(10f, fs * 0.49f)
+        val w = 2.0 * Math.PI * safeFrequencyHz / fs
+        val alpha = Math.sin(w0) / (2.0 * q.coerceIn(0.1f, 20f))
         val cosW0 = Math.cos(w0)
 
         val b0 = 1.0 + alpha * a
@@ -241,24 +262,31 @@ object FrequencyResponse {
         val bands: List<EqBand>,
         val gainsDb: FloatArray,
         val flatDb: Float,
-        val sampleRateHz: Float
+        val sampleRateHz: Float,
+        val responseModel: ResponseModel = ResponseModel.ANDROID_DYNAMICS_PROCESSING
     ) {
         /** Ganancia total (dB) a una frecuencia dada. */
         fun gainAt(frequencyHz: Float): Float {
-            var total = flatDb
-            for (index in bands.indices) {
-                val gain = gainsDb.getOrNull(index) ?: continue
-                if (abs(gain) >= 0.05f) {
-                    total += peakingMagnitudeDb(
-                        frequencyHz = frequencyHz,
-                        centerHz = bands[index].frequencyHz,
-                        gainDb = gain,
-                        q = bands[index].q,
-                        sampleRateHz = sampleRateHz
-                    )
+            val equalizerGain = when (responseModel) {
+                ResponseModel.ANDROID_DYNAMICS_PROCESSING -> {
+                    val bandIndex = bands.indexOfFirst { frequencyHz <= it.frequencyHz }
+                        .let { if (it >= 0) it else bands.lastIndex }
+                    gainsDb.getOrNull(bandIndex) ?: 0f
+                }
+                ResponseModel.NATIVE_BIQUAD -> {
+                    bands.indices.sumOf { index ->
+                        val gain = gainsDb.getOrNull(index) ?: 0f
+                        if (abs(gain) < 0.05f) 0.0 else peakingMagnitudeDb(
+                            frequencyHz = frequencyHz,
+                            centerHz = bands[index].frequencyHz,
+                            gainDb = gain,
+                            q = bands[index].q,
+                            sampleRateHz = sampleRateHz
+                        ).toDouble()
+                    }.toFloat()
                 }
             }
-            return total
+            return flatDb + equalizerGain
         }
     }
 
@@ -266,14 +294,17 @@ object FrequencyResponse {
         state: EqualizerState,
         bands: List<EqBand>,
         sampleRateHz: Int,
-        isBluetooth: Boolean
+        isBluetooth: Boolean,
+        responseModel: ResponseModel = ResponseModel.ANDROID_DYNAMICS_PROCESSING
     ): Snapshot {
-        val gains = effectiveBandGains(state, bands)
+        val activeBands = activeBands(state, bands)
+        val gains = effectiveBandGains(state, activeBands)
         return Snapshot(
-            bands = bands,
+            bands = activeBands,
             gainsDb = gains,
             flatDb = flatGainDb(state, gains, isBluetooth),
-            sampleRateHz = if (sampleRateHz > 1000) sampleRateHz.toFloat() else 48_000f
+            sampleRateHz = if (sampleRateHz > 1000) sampleRateHz.toFloat() else 48_000f,
+            responseModel = responseModel
         )
     }
 

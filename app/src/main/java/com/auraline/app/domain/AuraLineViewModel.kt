@@ -65,6 +65,7 @@ class AuraLineViewModel(private val repository: AudioRepository) : ViewModel() {
     fun setBandGroupGainOffset(region: com.auraline.core.domain.AcousticRegion, deltaDb: Float) =
         repository.setBandGroupGainOffset(region, deltaDb)
     fun resetBand(bandId: Int) = repository.resetBand(bandId)
+    fun resetAllBands() = repository.resetAllBands()
     fun resetBandGroup(region: com.auraline.core.domain.AcousticRegion) = repository.resetBandGroup(region)
     fun setTone(bassDb: Float, midDb: Float, trebleDb: Float) = repository.setTone(bassDb, midDb, trebleDb)
     fun setSubBass(db: Float) = repository.setSubBass(db)

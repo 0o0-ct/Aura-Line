@@ -10,9 +10,9 @@ import com.auraline.core.audio.AuraLineEngine
 /**
  * Receptor de sesiones de audio de reproductores externos en Android.
  *
- * Los reproductores compatibles (Spotify, Poweramp, Musicolet, Deezer, etc.) anuncian
- * el inicio y fin de reproducción mediante estos broadcasts oficiales. AuraLine acopla
- * la cadena de efectos directamente al ID de sesión de audio (audioSessionId) de la app emisora.
+ * Los reproductores compatibles anuncian la apertura/cierre de su sesión de control de efectos.
+ * El broadcast aporta el ID al que se puede asociar el AudioEffect, pero no demuestra que esa
+ * aplicación esté reproduciendo audio en ese instante.
  */
 class AudioEffectSessionReceiver : BroadcastReceiver() {
 

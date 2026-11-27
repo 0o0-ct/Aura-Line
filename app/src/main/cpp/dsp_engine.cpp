@@ -5,6 +5,7 @@
 #include <atomic>
 #include <algorithm>
 #include <cstring>
+#include <mutex>
 #include <android/log.h>
 #include <oboe/Oboe.h>
 
@@ -662,11 +663,13 @@ public:
 };
 
 // Global Master Audio Callback for Oboe
-class AudioCallback : public oboe::AudioStreamDataCallback {
+class AudioCallback : public oboe::AudioStreamDataCallback,
+                      public oboe::AudioStreamErrorCallback {
 public:
     std::atomic<float> sampleRate{48000.0f};
     std::atomic<bool> isBypass{false};
     std::atomic<float> preampGain{1.0f};
+    std::atomic<bool> streamError{false};
 
     // Subsonic DC Blocker
     SmoothedBiquad subsonicHpL;
@@ -819,19 +822,38 @@ public:
 
         return oboe::DataCallbackResult::Continue;
     }
+
+    void onErrorBeforeClose(oboe::AudioStream* /* audioStream */, oboe::Result error) override {
+        LOGW("Oboe stream error before close: %s", oboe::convertToText(error));
+    }
+
+    void onErrorAfterClose(oboe::AudioStream* /* audioStream */, oboe::Result error) override {
+        streamError.store(true, std::memory_order_release);
+        LOGW("Oboe stream closed after error: %s", oboe::convertToText(error));
+    }
 };
 
 static AudioCallback g_audioCallback;
 static std::shared_ptr<oboe::AudioStream> g_stream;
 static std::atomic<int32_t> g_requestedOutputDeviceId{0};
+static std::atomic<bool> g_streamStarted{false};
+static std::atomic<bool> g_nativeInitialized{false};
+static std::mutex g_streamMutex;
 
-static oboe::Result openOutputStreamLocked(int sampleRate) {
+static void closeOutputStreamLocked() {
     if (g_stream) {
-        g_stream->requestStop();
-        g_stream->close();
+        auto stream = g_stream;
         g_stream.reset();
+        g_streamStarted.store(false, std::memory_order_release);
+        if (stream->getState() == oboe::StreamState::Started) {
+            stream->requestStop();
+        }
+        // close() waits for Oboe's callback thread to finish before releasing the stream.
+        stream->close();
     }
+}
 
+static oboe::Result openOutputStreamAttemptLocked(int sampleRate, int32_t deviceId) {
     oboe::AudioStreamBuilder builder;
     builder.setDirection(oboe::Direction::Output)
            ->setPerformanceMode(oboe::PerformanceMode::LowLatency)
@@ -839,40 +861,59 @@ static oboe::Result openOutputStreamLocked(int sampleRate) {
            ->setFormat(oboe::AudioFormat::Float)
            ->setChannelCount(2)
            ->setSampleRate(sampleRate)
-           ->setDataCallback(&g_audioCallback);
+           ->setDataCallback(&g_audioCallback)
+           ->setErrorCallback(&g_audioCallback);
 
-    int32_t deviceId = g_requestedOutputDeviceId.load(std::memory_order_relaxed);
     if (deviceId != 0) {
         builder.setDeviceId(deviceId);
     }
 
     oboe::Result result = builder.openStream(g_stream);
-    if (result == oboe::Result::OK) {
-        g_stream->requestStart();
-        LOGI("Oboe output stream abierto (deviceId=%d)", deviceId);
-    } else {
+    if (result != oboe::Result::OK || !g_stream) {
         LOGE("Fallo al abrir stream Oboe: %s (deviceId=%d)", oboe::convertToText(result), deviceId);
-        if (deviceId != 0) {
-            // Fallback seguro: no dejar el motor sin salida si el dispositivo seleccionado falla.
-            g_stream.reset();
-            oboe::AudioStreamBuilder fallback;
-            fallback.setDirection(oboe::Direction::Output)
-                   ->setPerformanceMode(oboe::PerformanceMode::LowLatency)
-                   ->setSharingMode(oboe::SharingMode::Shared)
-                   ->setFormat(oboe::AudioFormat::Float)
-                   ->setChannelCount(2)
-                   ->setSampleRate(sampleRate)
-                   ->setDataCallback(&g_audioCallback);
-            result = fallback.openStream(g_stream);
-            if (result == oboe::Result::OK) {
-                g_stream->requestStart();
-                LOGW("Fallback a salida predeterminada tras fallo de deviceId=%d", deviceId);
-            } else {
-                LOGE("Fallo también en fallback Oboe: %s", oboe::convertToText(result));
-            }
-        }
+        if (g_stream) closeOutputStreamLocked();
+        return result;
+    }
+
+    const int32_t openedDeviceId = g_stream->getDeviceId();
+    result = g_stream->requestStart();
+    if (result != oboe::Result::OK) {
+        LOGE("Fallo al iniciar stream Oboe: %s (deviceId solicitado=%d, abierto=%d)",
+             oboe::convertToText(result), deviceId, openedDeviceId);
+        closeOutputStreamLocked();
+        return result;
+    }
+
+    g_audioCallback.streamError.store(false, std::memory_order_release);
+    g_streamStarted.store(true, std::memory_order_release);
+    if (deviceId != 0 && openedDeviceId != deviceId) {
+        LOGW("Oboe abrió ruta alternativa: solicitada=%d, abierta=%d", deviceId, openedDeviceId);
+    } else {
+        LOGI("Oboe output stream abierto (solicitada=%d, abierta=%d)", deviceId, openedDeviceId);
     }
     return result;
+}
+
+static oboe::Result openOutputStreamLocked(int sampleRate) {
+    closeOutputStreamLocked();
+    const int32_t requestedDeviceId = g_requestedOutputDeviceId.load(std::memory_order_acquire);
+    oboe::Result result = openOutputStreamAttemptLocked(sampleRate, requestedDeviceId);
+    if (result != oboe::Result::OK && requestedDeviceId != 0) {
+        LOGW("Fallback a salida predeterminada tras fallar deviceId=%d", requestedDeviceId);
+        result = openOutputStreamAttemptLocked(sampleRate, 0);
+    }
+    return result;
+}
+
+static oboe::Result ensureOutputStreamLocked() {
+    if (g_stream && g_streamStarted.load(std::memory_order_acquire) &&
+        !g_audioCallback.streamError.load(std::memory_order_acquire) &&
+        g_stream->getState() == oboe::StreamState::Started) {
+        return oboe::Result::OK;
+    }
+    int sampleRate = (int) g_audioCallback.sampleRate.load(std::memory_order_relaxed);
+    if (g_stream && g_stream->getSampleRate() > 0) sampleRate = g_stream->getSampleRate();
+    return openOutputStreamLocked(sampleRate > 0 ? sampleRate : 48000);
 }
 
 extern "C" {
@@ -882,8 +923,10 @@ Java_com_auraline_app_audio_NativeEngine_init(
         JNIEnv* /* env */,
         jobject /* this */,
         jint sampleRate) {
+    std::lock_guard<std::mutex> lock(g_streamMutex);
     LOGI("Inicializando motor DSP nativo unificado a %d Hz", sampleRate);
     g_audioCallback.init((float)sampleRate);
+    g_nativeInitialized.store(true, std::memory_order_release);
     openOutputStreamLocked(sampleRate);
 }
 
@@ -892,15 +935,45 @@ Java_com_auraline_app_audio_NativeEngine_setOutputDevice(
         JNIEnv* /* env */,
         jobject /* this */,
         jint deviceId) {
-    int32_t previous = g_requestedOutputDeviceId.exchange(deviceId, std::memory_order_relaxed);
-    if (previous == deviceId) return;
+    std::lock_guard<std::mutex> lock(g_streamMutex);
+    int32_t previous = g_requestedOutputDeviceId.exchange(deviceId, std::memory_order_acq_rel);
     LOGI("Solicitada salida Oboe deviceId=%d (antes %d)", deviceId, previous);
-    if (g_stream) {
-        // setDeviceId en stream abierto no es fiable en todos los dispositivos; reabrir es seguro.
-        int sr = g_stream->getSampleRate();
-        if (sr <= 0) sr = (int) g_audioCallback.sampleRate.load(std::memory_order_relaxed);
-        openOutputStreamLocked(sr);
+    if (g_nativeInitialized.load(std::memory_order_acquire) &&
+        (previous != deviceId || !g_stream || !g_streamStarted.load(std::memory_order_acquire) ||
+         g_audioCallback.streamError.load(std::memory_order_acquire) ||
+         g_stream->getState() != oboe::StreamState::Started)) {
+        openOutputStreamLocked((int)g_audioCallback.sampleRate.load(std::memory_order_relaxed));
     }
+}
+
+JNIEXPORT void JNICALL
+Java_com_auraline_app_audio_NativeEngine_reopenOutputStream(
+        JNIEnv* /* env */,
+        jobject /* this */) {
+    std::lock_guard<std::mutex> lock(g_streamMutex);
+    if (g_nativeInitialized.load(std::memory_order_acquire)) {
+        openOutputStreamLocked((int)g_audioCallback.sampleRate.load(std::memory_order_relaxed));
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_auraline_app_audio_NativeEngine_getOutputDeviceStatus(
+        JNIEnv* env,
+        jobject /* this */,
+        jintArray outStatus) {
+    if (!outStatus || env->GetArrayLength(outStatus) < 3) return;
+    jint status[3];
+    {
+        std::lock_guard<std::mutex> lock(g_streamMutex);
+        if (g_nativeInitialized.load(std::memory_order_acquire)) ensureOutputStreamLocked();
+        status[0] = g_requestedOutputDeviceId.load(std::memory_order_acquire);
+        const bool started = g_stream && g_streamStarted.load(std::memory_order_acquire) &&
+                !g_audioCallback.streamError.load(std::memory_order_acquire) &&
+                g_stream->getState() == oboe::StreamState::Started;
+        status[1] = started ? g_stream->getDeviceId() : -1;
+        status[2] = started ? 1 : 0;
+    }
+    env->SetIntArrayRegion(outStatus, 0, 3, status);
 }
 
 JNIEXPORT void JNICALL
@@ -932,7 +1005,7 @@ Java_com_auraline_app_audio_NativeEngine_setPreampGain(
         JNIEnv* env,
         jobject /* this */,
         jfloat gainDb) {
-    float safeDb = std::clamp((float)gainDb, -36.0f, 36.0f);
+    float safeDb = std::clamp((float)gainDb, -60.0f, 36.0f);
     g_audioCallback.preampGain.store(std::pow(10.0f, safeDb / 20.0f), std::memory_order_relaxed);
 }
 
@@ -951,7 +1024,7 @@ Java_com_auraline_app_audio_NativeEngine_setEqBand(
     if (fs <= 0.0) fs = 48000.0;
 
     double safeFreq = std::clamp((double)freq, 10.0, fs * 0.49);
-    double safeGain = std::clamp((double)gain, -36.0, 36.0);
+    double safeGain = std::clamp((double)gain, -48.0, 48.0);
     double safeQ = std::clamp((double)q, 0.1, 20.0);
 
     double A = std::pow(10.0, safeGain / 40.0);
@@ -1055,8 +1128,8 @@ Java_com_auraline_app_audio_NativeEngine_setBluetoothRoute(
         jobject /* this */,
         jboolean isBluetooth) {
     // Bluetooth route notification
-    if (isBluetooth && g_audioCallback.limiter.getCeilingDb() > -0.5f) {
-        g_audioCallback.limiter.setCeilingDb(-0.5f);
+    if (isBluetooth && g_audioCallback.limiter.getCeilingDb() > -1.5f) {
+        g_audioCallback.limiter.setCeilingDb(-1.5f);
     }
 }
 

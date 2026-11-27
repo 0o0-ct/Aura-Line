@@ -32,6 +32,7 @@ interface AudioRepository {
     fun resetEqFilters()
     fun setBandGroupGainOffset(region: AcousticRegion, deltaDb: Float)
     fun resetBand(bandId: Int)
+    fun resetAllBands()
     fun resetBandGroup(region: AcousticRegion)
     fun setSubBass(db: Float)
     /** Corte del paso bajo del sub-bajo (20–100 Hz). */

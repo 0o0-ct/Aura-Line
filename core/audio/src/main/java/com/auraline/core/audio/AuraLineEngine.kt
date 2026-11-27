@@ -1,14 +1,14 @@
 package com.auraline.core.audio
 
 import android.content.Context
-import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
-import android.media.AudioPlaybackConfiguration
+import android.media.audiofx.AudioEffect
 import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.EnvironmentalReverb
 import android.media.audiofx.Equalizer
+import android.media.audiofx.LoudnessEnhancer
 import android.media.audiofx.Virtualizer
 import android.os.Build
 import android.os.Handler
@@ -21,11 +21,12 @@ import com.auraline.core.domain.AudioSession
 import com.auraline.core.domain.EffectStage
 import com.auraline.core.domain.EngineStatus
 import com.auraline.core.domain.EqualizerState
+import com.auraline.core.domain.FrequencyResponse
+import com.auraline.core.domain.OboeOutputStatus
 import com.auraline.core.domain.generateEqualizerBands
-import com.auraline.core.domain.resolveOutputFallback
 import com.auraline.core.domain.resolveSelectedOutputDevice
+import com.auraline.core.domain.requiresBluetoothHeadroom
 import com.auraline.core.domain.sortedForDisplay
-import com.auraline.core.domain.withSelectionState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -46,14 +47,6 @@ object AuraLineEngine {
     private const val GLOBAL_SESSION = 0
     private const val MBC_BANDS = 3
 
-    /** Objetivo de nivel de salida: deja margen para que el códec no sature. */
-    private const val TARGET_HEADROOM_DB = 3.0f
-
-    /** Rango máximo de atenuación de headroom para proteger salidas digitales (Bluetooth A2DP/LE). */
-    private const val MAX_HEADROOM_DB = 54f
-
-    /** Tope por banda del PreEq y por región del MBC (permite más de 24 dB sin clipping). */
-    private const val MAX_BAND_GAIN_DB = 48f
 
     /** Separación mínima entre los cruces Graves/Medios y Medios/Agudos (Hz). */
     private const val CROSS_MIN_GAP_HZ = 800f
@@ -67,8 +60,6 @@ object AuraLineEngine {
     /** Rodilla del compresor. Una rodilla suave evita bombeo y cambios bruscos de nivel. */
     private const val COMPRESSOR_KNEE_DB = 6f
 
-    /** Umbral de seguridad del modo Bluetooth cuando el usuario desactiva el preamp automático. */
-    private const val BLUETOOTH_SAFE_BOOST_DB = 14f
 
     private val executor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "auraline-engine").apply { priority = Thread.NORM_PRIORITY + 1 }
@@ -85,6 +76,7 @@ object AuraLineEngine {
 
     private var processing: DynamicsProcessing? = null
     private var fallbackEq: Equalizer? = null
+    private var loudnessEnhancer: LoudnessEnhancer? = null
     private var reverb: EnvironmentalReverb? = null
     private var virtualizer: Virtualizer? = null
 
@@ -107,19 +99,25 @@ object AuraLineEngine {
         var packageName: String?,
         var dynamicsProcessing: DynamicsProcessing? = null,
         var fallbackEq: Equalizer? = null,
+        var loudnessEnhancer: LoudnessEnhancer? = null,
         var reverb: EnvironmentalReverb? = null,
         var virtualizer: Virtualizer? = null,
-        var hasControl: Boolean = true,
+        var hasControl: Boolean = false,
         var errorMessage: String? = null
     ) {
+        var released: Boolean = false
+
         fun release() {
-            runCatching { dynamicsProcessing?.enabled = false; dynamicsProcessing?.release() }
+            released = true
+            AuraLineEngine.releaseEffect(dynamicsProcessing)
             dynamicsProcessing = null
-            runCatching { fallbackEq?.enabled = false; fallbackEq?.release() }
+            AuraLineEngine.releaseEffect(fallbackEq)
             fallbackEq = null
-            runCatching { reverb?.enabled = false; reverb?.release() }
+            AuraLineEngine.releaseEffect(loudnessEnhancer)
+            loudnessEnhancer = null
+            AuraLineEngine.releaseEffect(reverb)
             reverb = null
-            runCatching { virtualizer?.enabled = false; virtualizer?.release() }
+            AuraLineEngine.releaseEffect(virtualizer)
             virtualizer = null
         }
     }
@@ -137,10 +135,7 @@ object AuraLineEngine {
     private var selectedOutputDeviceId: Int = 0
 
     @Volatile
-    private var activeMediaDeviceId: Int? = null
-
-    @Volatile
-    private var activeMediaConfirmed: Boolean = false
+    private var oboeOutputStatus: OboeOutputStatus = OboeOutputStatus()
 
     fun initialize(context: Context) {
         if (appContext != null) return
@@ -197,10 +192,23 @@ object AuraLineEngine {
         }
     }
 
+    /** Publica solo el resultado que NativeEngine obtuvo del stream Oboe ya abierto. */
+    fun updateOboeOutputStatus(status: OboeOutputStatus) {
+        oboeOutputStatus = status
+        executor.execute {
+            val previousRoute = _status.value.route
+            publish()
+            if (desired.motorEnabled && _status.value.route != previousRoute) {
+                runCatching { applyEngine(desired) }
+                publish()
+            }
+        }
+    }
+
     fun getOutputDevices(): List<AudioOutputDevice> {
         val manager = appContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             ?: return emptyList()
-        val activeId = resolveActiveMediaOutputId(manager)
+        val activeId = oboeOutputStatus.openedDeviceId.takeIf { oboeOutputStatus.routeConfirmed }
         return manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
             .filter { it.isSink }
             .map { device ->
@@ -239,12 +247,13 @@ object AuraLineEngine {
 
     /** Acopla una sesión ya conocida al motor actual. Llamar desde el hilo del motor. */
     private fun attachSessionNode(node: SessionNode, state: EqualizerState) {
+        node.released = false
         node.errorMessage = null
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             try {
                 if (node.dynamicsProcessing == null) {
-                    node.dynamicsProcessing = createDynamicsProcessing(state, node.sessionId)
+                    node.dynamicsProcessing = createDynamicsProcessing(state, node.sessionId).also { attachWatchdog(it, node) }
                 }
                 node.dynamicsProcessing?.let { dp ->
                     dp.enabled = true
@@ -253,27 +262,34 @@ object AuraLineEngine {
                 }
                 Log.i(TAG, "Sesión ${node.sessionId} (${node.packageName ?: "desconocido"}) enganchada con DynamicsProcessing (prioridad $EFFECT_PRIORITY, control=${node.hasControl})")
             } catch (error: Throwable) {
+                node.hasControl = false
                 node.errorMessage = "DP sesión ${node.sessionId}: ${error.message}"
                 Log.w(TAG, node.errorMessage!!)
             }
         } else {
             try {
                 if (node.fallbackEq == null) {
-                    node.fallbackEq = Equalizer(EFFECT_PRIORITY, node.sessionId)
+                    node.fallbackEq = Equalizer(EFFECT_PRIORITY, node.sessionId).also { attachWatchdog(it, node) }
+                }
+                if (node.loudnessEnhancer == null) {
+                    node.loudnessEnhancer = createSessionLoudnessEnhancer(node)
                 }
                 node.fallbackEq?.let { eq ->
                     eq.enabled = true
                     applyToEqualizer(eq, state)
-                    node.hasControl = effectAlive(eq)
+                    node.loudnessEnhancer?.let { applyLegacyInputGain(eq, state, it) }
+                    node.hasControl = effectAlive(eq) || effectAlive(node.loudnessEnhancer)
                 }
                 Log.i(TAG, "Sesión ${node.sessionId} (${node.packageName ?: "desconocido"}) enganchada con Equalizer (control=${node.hasControl})")
             } catch (error: Throwable) {
+                node.hasControl = false
                 node.errorMessage = "Equalizer sesión ${node.sessionId}: ${error.message}"
                 Log.w(TAG, node.errorMessage!!)
             }
         }
 
         updateSessionAuxEffects(node, state)
+        node.hasControl = sessionHasControl(node)
     }
 
     fun onSessionClosed(sessionId: Int) {
@@ -299,9 +315,9 @@ object AuraLineEngine {
     private fun applyEngine(state: EqualizerState) {
         // A/B compara la cadena completa: con bypass no queda ni EQ ni efectos.
         if (state.bypass) {
-            runCatching { reverb?.enabled = false; reverb?.release() }
+            releaseEffect(reverb)
             reverb = null
-            runCatching { virtualizer?.enabled = false; virtualizer?.release() }
+            releaseEffect(virtualizer)
             virtualizer = null
         }
 
@@ -310,7 +326,7 @@ object AuraLineEngine {
         // si el usuario ajusta las bandas hay que reconstruir la cadena.
         if (processing != null && builtBandCount != bandCount) {
             Log.i(TAG, "Bandas $builtBandCount → $bandCount: reconstruyendo la cadena")
-            runCatching { processing?.enabled = false; processing?.release() }
+            releaseEffect(processing)
             processing = null
         }
 
@@ -318,6 +334,7 @@ object AuraLineEngine {
             processing = runCatching { createDynamicsProcessing(state) }
                 .onFailure { lastError = "DynamicsProcessing: ${it.message}" }
                 .getOrNull()
+            processing?.let { attachWatchdog(it) }
             if (processing != null) builtBandCount = bandCount
         }
         if (processing == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && fallbackEq == null) {
@@ -329,17 +346,25 @@ object AuraLineEngine {
             dp.enabled = !globalSuppressed
             if (!globalSuppressed) applyToDynamicsProcessing(dp, state)
             // El ecualizador de 5 bandas del dispositivo quedaría duplicado sobre el DP.
-            fallbackEq?.let { runCatching { it.release() } }
+            releaseEffect(fallbackEq)
             fallbackEq = null
+            releaseEffect(loudnessEnhancer)
+            loudnessEnhancer = null
         } else {
             if (fallbackEq == null) {
                 fallbackEq = runCatching { Equalizer(GLOBAL_SESSION, GLOBAL_SESSION) }
                     .onFailure { lastError = "Equalizer: ${it.message}" }
                     .getOrNull()
+                    ?.also { attachWatchdog(it) }
             }
             fallbackEq?.let { eq ->
                 eq.enabled = !globalSuppressed
-                if (!globalSuppressed) applyToEqualizer(eq, state)
+                if (!globalSuppressed) {
+                    applyToEqualizer(eq, state)
+                    getOrCreateGlobalLoudnessEnhancer()?.let { applyLegacyInputGain(eq, state, it) }
+                } else {
+                    runCatching { loudnessEnhancer?.enabled = false }
+                }
             }
         }
 
@@ -348,7 +373,7 @@ object AuraLineEngine {
         } else if (state.effectsEnabled && !state.bypass && state.modules.width) {
             applyVirtualizer(state)
         } else {
-            runCatching { virtualizer?.enabled = false; virtualizer?.release() }
+            releaseEffect(virtualizer)
             virtualizer = null
         }
         if (globalSuppressed) {
@@ -356,14 +381,15 @@ object AuraLineEngine {
         } else if (!state.bypass && state.modules.reverb) {
             applyReverb(state)
         } else {
-            runCatching { reverb?.enabled = false; reverb?.release() }
+            releaseEffect(reverb)
             reverb = null
         }
         if (state.motorEnabled) AuraLineSpectrum.start() else AuraLineSpectrum.stop()
 
         // Sincronizar de forma atómica a todas las sesiones de reproductores activos
         sessionMap.values.forEach { node ->
-            val hasNodeEffect = node.dynamicsProcessing != null || node.fallbackEq != null
+            val hasNodeEffect = node.dynamicsProcessing != null || node.fallbackEq != null || node.loudnessEnhancer != null ||
+                node.reverb != null || node.virtualizer != null
             if (!hasNodeEffect) {
                 attachSessionNode(node, state)
             } else {
@@ -381,8 +407,17 @@ object AuraLineEngine {
                         node.hasControl = effectAlive(eq)
                     }.onFailure { Log.w(TAG, "Reaplicar EQ en sesión ${node.sessionId}: ${it.message}") }
                 }
+                node.loudnessEnhancer?.let { enhancer ->
+                    node.fallbackEq?.let { eq ->
+                        runCatching {
+                            applyLegacyInputGain(eq, state, enhancer)
+                            node.hasControl = node.hasControl || effectAlive(enhancer)
+                        }.onFailure { Log.w(TAG, "Reaplicar preamp en sesión ${node.sessionId}: ${it.message}") }
+                    }
+                }
                 updateSessionAuxEffects(node, state)
             }
+            node.hasControl = sessionHasControl(node)
         }
         syncGlobalSuppression()
     }
@@ -392,15 +427,14 @@ object AuraLineEngine {
      * propia bajo control, la global (sesión 0) se apaga; al cerrar la última sesión, vuelve.
      */
     private fun syncGlobalSuppression() {
-        val shouldSuppress = sessionMap.values.any { node ->
-            node.hasControl && (node.dynamicsProcessing?.enabled == true || node.fallbackEq?.enabled == true)
-        }
+        val shouldSuppress = sessionMap.values.any(::sessionHasActiveEffect)
         if (shouldSuppress == globalSuppressed) return
         globalSuppressed = shouldSuppress
 
         if (shouldSuppress) {
             runCatching { processing?.enabled = false }
             runCatching { fallbackEq?.enabled = false }
+            runCatching { loudnessEnhancer?.enabled = false }
             runCatching { reverb?.enabled = false }
             runCatching { virtualizer?.enabled = false }
             Log.i(TAG, "Cadena global suspendida: sesión de reproductor controlada")
@@ -417,6 +451,7 @@ object AuraLineEngine {
             runCatching {
                 eq.enabled = true
                 applyToEqualizer(eq, desired)
+                loudnessEnhancer?.let { applyLegacyInputGain(eq, desired, it) }
             }
         }
         if (desired.effectsEnabled && !desired.bypass) {
@@ -441,7 +476,7 @@ object AuraLineEngine {
             val strength = ((width - 1f) * 1000f).toInt().coerceIn(0, 1000).toShort()
             if (strength > 0) {
                 if (node.virtualizer == null) {
-                    node.virtualizer = runCatching { Virtualizer(EFFECT_PRIORITY, sessionId) }
+                    node.virtualizer = runCatching { Virtualizer(EFFECT_PRIORITY, sessionId).also { attachWatchdog(it, node) } }
                         .onFailure { Log.w(TAG, "Virtualizer en sesión $sessionId no disponible: ${it.message}") }
                         .getOrNull()
                 }
@@ -452,18 +487,18 @@ object AuraLineEngine {
                     }
                 }
             } else {
-                runCatching { node.virtualizer?.enabled = false; node.virtualizer?.release() }
+                releaseEffect(node.virtualizer)
                 node.virtualizer = null
             }
         } else {
-            runCatching { node.virtualizer?.enabled = false; node.virtualizer?.release() }
+            releaseEffect(node.virtualizer)
             node.virtualizer = null
         }
 
         // Reverb en sesión del reproductor
         if (reverbActive) {
             if (node.reverb == null) {
-                node.reverb = runCatching { EnvironmentalReverb(EFFECT_PRIORITY, sessionId) }
+                node.reverb = runCatching { EnvironmentalReverb(EFFECT_PRIORITY, sessionId).also { attachWatchdog(it, node) } }
                     .onFailure { Log.w(TAG, "Reverb en sesión $sessionId no disponible: ${it.message}") }
                     .getOrNull()
             }
@@ -471,7 +506,7 @@ object AuraLineEngine {
                 applyReverbParams(rev, state.reverb)
             }
         } else {
-            runCatching { node.reverb?.enabled = false; node.reverb?.release() }
+            releaseEffect(node.reverb)
             node.reverb = null
         }
     }
@@ -492,7 +527,8 @@ object AuraLineEngine {
         val centers = bandCenters(frequencies)
         val eqActive = !state.bypass && state.modules.equalizer
 
-        val preEq = DynamicsProcessing.Eq(true, eqActive, bandCount)
+        val preEqEnabled = !state.bypass && (eqActive || hasToneProcessing(state))
+        val preEq = DynamicsProcessing.Eq(true, preEqEnabled, bandCount)
         for (band in 0 until bandCount) {
             val initialGain = preEqGainDb(state, bandGains[band], centers[band], eqActive)
             preEq.setBand(band, DynamicsProcessing.EqBand(true, frequencies[band], initialGain))
@@ -505,7 +541,7 @@ object AuraLineEngine {
             mbc.setBand(band, compressorBand(cutoffs[band], mbcSettings))
         }
 
-        val limiterCeiling = limiterCeilingDb(state, _status.value.route == AudioRoute.BLUETOOTH)
+        val limiterCeiling = limiterCeilingDb(state, _status.value.route.requiresBluetoothHeadroom())
         val limiter = DynamicsProcessing.Limiter(
             state.modules.limiter && !state.bypass,
             true, 0, 1f, 80f, 50f, limiterCeiling, 0f
@@ -529,7 +565,6 @@ object AuraLineEngine {
         val priority = if (session == GLOBAL_SESSION) 0 else EFFECT_PRIORITY
         return DynamicsProcessing(priority, session, config.build()).apply {
             enabled = true
-            attachWatchdog(this)
             Log.i(TAG, "Cadena lista (sesión $session, prioridad $priority): $bandCount bandas + MBC + limitador (cortes ${frequencies.first().toInt()}–${frequencies.last().toInt()} Hz)")
         }
     }
@@ -538,24 +573,81 @@ object AuraLineEngine {
      * Si el sistema desactiva el efecto (otra app toma el control, cambio de salida, nueva
      * pista), se vuelve a activar y se reaplican los parámetros para que el motor no se caiga.
      */
-    private fun attachWatchdog(effect: DynamicsProcessing) {
+    private fun attachWatchdog(effect: AudioEffect, sessionNode: SessionNode? = null) {
         runCatching {
-            effect.setEnableStatusListener { _, enabled ->
-                if (!enabled && desired.motorEnabled && !globalSuppressed) {
-                    Log.w(TAG, "El sistema desactivó el efecto; reenganchando")
-                    executor.execute {
+            effect.setControlStatusListener { controlledEffect, controlGranted ->
+                executor.execute {
+                    if (sessionNode?.released == true) return@execute
+                    val controlled = controlGranted && runCatching { controlledEffect.hasControl() }.getOrDefault(false)
+                    if (sessionNode != null) sessionNode.hasControl = sessionHasControl(sessionNode)
+                    if (controlled && shouldEnableEffect(controlledEffect, desired, sessionNode)) {
                         runCatching {
-                            effect.enabled = true
-                            applyToDynamicsProcessing(effect, desired)
-                        }.onFailure {
-                            runCatching { processing?.release() }
-                            processing = null
-                            builtBandCount = 0
-                            applyEngine(desired)
+                            controlledEffect.enabled = true
+                            reapplyEffect(controlledEffect, desired, sessionNode)
+                        }.onFailure { Log.w(TAG, "No se pudo reaplicar efecto tras recuperar control: ${it.message}") }
+                    } else if (controlled) {
+                        runCatching { controlledEffect.enabled = false }
+                    }
+                    if (sessionNode != null) syncGlobalSuppression()
+                    publish()
+                }
+            }
+        }.onFailure { Log.w(TAG, "No se pudo observar el control del efecto: ${it.message}") }
+
+        runCatching {
+            effect.setEnableStatusListener { changedEffect, enabled ->
+                if (!enabled) {
+                    executor.execute {
+                        if (sessionNode?.released == true) return@execute
+                        val controlled = runCatching { changedEffect.hasControl() }.getOrDefault(false)
+                        if (sessionNode != null) sessionNode.hasControl = sessionHasControl(sessionNode)
+                        if (controlled && shouldEnableEffect(changedEffect, desired, sessionNode)) {
+                            runCatching {
+                                changedEffect.enabled = true
+                                reapplyEffect(changedEffect, desired, sessionNode)
+                            }.onFailure { Log.w(TAG, "No se pudo reactivar efecto: ${it.message}") }
+                        } else if (controlled) {
+                            runCatching { changedEffect.enabled = false }
                         }
+                        if (sessionNode != null) syncGlobalSuppression()
+                        publish()
                     }
                 }
             }
+        }.onFailure { Log.w(TAG, "No se pudo observar el estado enabled del efecto: ${it.message}") }
+    }
+
+    private fun shouldEnableEffect(effect: AudioEffect, state: EqualizerState, sessionNode: SessionNode?): Boolean {
+        if (!state.motorEnabled || (sessionNode == null && globalSuppressed)) return false
+        return when (effect) {
+            is EnvironmentalReverb -> !state.bypass && state.effectsEnabled && state.modules.reverb
+            is Virtualizer -> !state.bypass && state.effectsEnabled && state.modules.width && state.stereo.expansion > 1f
+            is LoudnessEnhancer -> !state.bypass
+            is DynamicsProcessing, is Equalizer -> true
+            else -> false
+        }
+    }
+
+    private fun releaseEffect(effect: AudioEffect?) {
+        if (effect == null) return
+        runCatching { effect.setEnableStatusListener(null) }
+        runCatching { effect.setControlStatusListener(null) }
+        runCatching { effect.enabled = false }
+        runCatching { effect.release() }
+    }
+
+    private fun reapplyEffect(effect: AudioEffect, state: EqualizerState, sessionNode: SessionNode? = null) {
+        when (effect) {
+            is DynamicsProcessing -> applyToDynamicsProcessing(effect, state)
+            is Equalizer -> {
+                applyToEqualizer(effect, state)
+                val enhancer = sessionNode?.loudnessEnhancer ?: loudnessEnhancer
+                if (enhancer != null) applyLegacyInputGain(effect, state, enhancer)
+            }
+            is LoudnessEnhancer -> (sessionNode?.fallbackEq ?: fallbackEq)?.let { applyLegacyInputGain(it, state, effect) }
+            is EnvironmentalReverb -> applyReverbParams(effect, state.reverb)
+            is Virtualizer -> effect.setStrength(((state.stereo.expansion - 1f) * 1000f).toInt().coerceIn(0, 1000).toShort())
+            else -> Unit
         }
     }
 
@@ -626,7 +718,7 @@ object AuraLineEngine {
             preEqGainDb(state, bandGains[band], centers[band], eqActive).coerceAtLeast(0f)
         } ?: 0f
 
-        val isBluetooth = _status.value.route == AudioRoute.BLUETOOTH
+        val isBluetooth = _status.value.route.requiresBluetoothHeadroom()
         val headroom = headroomDb(state, peakBand, isBluetooth)
 
         val balance = if (state.bypass) 0f else state.stereo.balance / 100f
@@ -636,7 +728,8 @@ object AuraLineEngine {
         dp.setInputGainbyChannel(0, leftGain)
         dp.setInputGainbyChannel(1, rightGain)
 
-        val preEq = DynamicsProcessing.Eq(true, eqActive, bandCount)
+        val preEqEnabled = !state.bypass && (eqActive || hasToneProcessing(state))
+        val preEq = DynamicsProcessing.Eq(true, preEqEnabled, bandCount)
         for (band in 0 until bandCount) {
             // El PreEq aplica directamente bandas, tono y sub-bajo. El tono no se repite en el MBC.
             val bandGain = preEqGainDb(state, bandGains[band], centers[band], eqActive)
@@ -695,24 +788,7 @@ object AuraLineEngine {
      * Con una curva neutral devuelve exactamente 0 dB.
      */
     internal fun headroomDb(state: EqualizerState, peakBoostDb: Float, isBluetooth: Boolean): Float {
-        if (state.bypass) return 0f
-        val boost = peakBoostDb.coerceAtLeast(0f)
-        // En Bluetooth los códecs recortan a 0 dBFS y los filtros de reconstrucción generan
-        // sobreimpulsos inter-sample; se reserva un margen adicional.
-        val codecMargin = if (isBluetooth) 2.0f else 0.5f
-        return if (state.autoPreamp) {
-            if (boost > TARGET_HEADROOM_DB) {
-                (boost - TARGET_HEADROOM_DB + codecMargin).coerceIn(0f, MAX_HEADROOM_DB)
-            } else {
-                0f
-            }
-        } else {
-            if (isBluetooth && boost > BLUETOOTH_SAFE_BOOST_DB) {
-                ((boost - BLUETOOTH_SAFE_BOOST_DB) * 0.75f).coerceIn(0f, MAX_HEADROOM_DB)
-            } else {
-                0f
-            }
-        }
+        return FrequencyResponse.headroomDb(state, peakBoostDb, isBluetooth)
     }
 
     internal fun limiterCeilingDb(state: EqualizerState, isBluetooth: Boolean): Float =
@@ -754,8 +830,7 @@ object AuraLineEngine {
             val centerHz = try { eq.getCenterFreq(band.toShort()) / 1000f } catch (_: Throwable) { continue }
             val nearest = frequencies.indices.minByOrNull { abs(frequencies[it] - centerHz) }
             val base = nearest?.let { gains[it] } ?: 0f
-            val ordered = if (state.bypass) 0f
-            else regionGainForLegacyEq(state, base, centerHz) + state.preampDb
+            val ordered = if (state.bypass) 0f else regionGainForLegacyEq(state, base, centerHz)
             if (ordered > max / 100f || ordered < min / 100f) clippedAt = maxOf(clippedAt, abs(ordered))
         }
         if (clippedAt > 0f) {
@@ -771,7 +846,7 @@ object AuraLineEngine {
             val millibels = if (state.bypass) {
                 0
             } else {
-                ((regionGainForLegacyEq(state, base, centerHz) + state.preampDb) * 100f).toInt()
+                (regionGainForLegacyEq(state, base, centerHz) * 100f).toInt()
             }
                 .coerceIn(min.toInt(), max.toInt())
             runCatching { eq.setBandLevel(band.toShort(), millibels.toShort()) }
@@ -779,23 +854,58 @@ object AuraLineEngine {
         }
     }
 
+    private fun hasToneProcessing(state: EqualizerState): Boolean =
+        state.tone.subDb != 0f || state.tone.bassDb != 0f || state.tone.midDb != 0f ||
+            state.tone.trebleDb != 0f || state.tone.bands.any { it.enabled && it.gainDb != 0f }
+
+    private fun getOrCreateGlobalLoudnessEnhancer(): LoudnessEnhancer? {
+        loudnessEnhancer?.let { return it }
+        return runCatching { LoudnessEnhancer(GLOBAL_SESSION).also { attachWatchdog(it) } }
+            .onFailure { lastError = "LoudnessEnhancer: ${it.message}" }
+            .getOrNull()
+            .also { loudnessEnhancer = it }
+    }
+
+    private fun createSessionLoudnessEnhancer(node: SessionNode): LoudnessEnhancer? =
+        runCatching { LoudnessEnhancer(node.sessionId).also { attachWatchdog(it, node) } }
+            .onFailure { Log.w(TAG, "LoudnessEnhancer sesión ${node.sessionId}: ${it.message}") }
+            .getOrNull()
+
+    /** Aplica el preamp/headroom una vez, separado de los niveles del Equalizer por banda. */
+    private fun applyLegacyInputGain(eq: Equalizer, state: EqualizerState, enhancer: LoudnessEnhancer) {
+        val deviceBands = runCatching { eq.numberOfBands.toInt() }.getOrDefault(0)
+        val frequencies = bandFrequencies(state, state.numBands.coerceIn(20, 25))
+        val gains = bandGains(state, state.numBands.coerceIn(20, 25))
+        var peakBoostDb = 0f
+        for (band in 0 until deviceBands) {
+            val centerHz = runCatching { eq.getCenterFreq(band.toShort()) / 1000f }.getOrNull() ?: continue
+            val nearest = frequencies.indices.minByOrNull { abs(frequencies[it] - centerHz) }
+            val base = nearest?.let { gains[it] } ?: 0f
+            peakBoostDb = maxOf(peakBoostDb, regionGainForLegacyEq(state, base, centerHz).coerceAtLeast(0f))
+        }
+        val headroom = headroomDb(state, peakBoostDb, _status.value.route.requiresBluetoothHeadroom())
+        val gainDb = if (state.bypass) 0f else (state.preampDb - headroom).coerceIn(-60f, 36f)
+        runCatching {
+            enhancer.setTargetGain((gainDb * 100f).toInt())
+            enhancer.enabled = !state.bypass && state.motorEnabled
+        }.onFailure { lastError = "LoudnessEnhancer: ${it.message}" }
+    }
+
     private fun applyVirtualizer(state: EqualizerState) {
         if (!state.effectsEnabled || state.bypass || !state.modules.width) {
-            runCatching { virtualizer?.enabled = false; virtualizer?.release() }
+            releaseEffect(virtualizer)
             virtualizer = null
             return
         }
         val width = state.stereo.expansion.coerceIn(1f, 2f)
         val strength = ((width - 1f) * 1000f).toInt().coerceIn(0, 1000).toShort()
         if (strength == 0.toShort()) {
-            virtualizer?.let { effect ->
-                runCatching { effect.enabled = false; effect.release() }
-            }
+            releaseEffect(virtualizer)
             virtualizer = null
             return
         }
         if (virtualizer == null) {
-            virtualizer = runCatching { Virtualizer(GLOBAL_SESSION, GLOBAL_SESSION) }
+            virtualizer = runCatching { Virtualizer(GLOBAL_SESSION, GLOBAL_SESSION).also { attachWatchdog(it) } }
                 .onFailure { Log.w(TAG, "Virtualizer no disponible: ${it.message}") }
                 .getOrNull()
         }
@@ -809,14 +919,12 @@ object AuraLineEngine {
 
     private fun applyReverb(state: EqualizerState) {
         if (!state.effectsEnabled) {
-            reverb?.let { effect ->
-                runCatching { effect.enabled = false; effect.release() }
-            }
+            releaseEffect(reverb)
             reverb = null
             return
         }
         if (reverb == null) {
-            reverb = runCatching { EnvironmentalReverb(GLOBAL_SESSION, GLOBAL_SESSION) }
+            reverb = runCatching { EnvironmentalReverb(GLOBAL_SESSION, GLOBAL_SESSION).also { attachWatchdog(it) } }
                 .onFailure { Log.w(TAG, "Reverb no disponible: ${it.message}") }
                 .getOrNull()
         }
@@ -843,14 +951,16 @@ object AuraLineEngine {
 
     private fun releaseChain() {
         AuraLineSpectrum.stop()
-        runCatching { processing?.enabled = false; processing?.release() }
+        releaseEffect(processing)
         processing = null
         builtBandCount = 0
-        runCatching { fallbackEq?.enabled = false; fallbackEq?.release() }
+        releaseEffect(fallbackEq)
         fallbackEq = null
-        runCatching { reverb?.enabled = false; reverb?.release() }
+        releaseEffect(loudnessEnhancer)
+        loudnessEnhancer = null
+        releaseEffect(reverb)
         reverb = null
-        runCatching { virtualizer?.enabled = false; virtualizer?.release() }
+        releaseEffect(virtualizer)
         virtualizer = null
         // Liberar efectos de sesión, pero conservar los IDs detectados para poder
         // reacoplarlos si el usuario enciende el motor antes de que el reproductor
@@ -876,168 +986,25 @@ object AuraLineEngine {
     /** Centros audible de cada banda: la rejilla ya almacena el centro en `frequencyHz`. */
     private fun bandCenters(centers: FloatArray): FloatArray = centers
 
-    /** Graves / medios / agudos: tres regiones contiguas sobre la rejilla de bandas. */
-    private fun toneOffset(state: EqualizerState, centerHz: Float): Float {
-        val raw = when {
-            centerHz <= state.tone.bassFrequencyHz -> state.tone.bassDb
-            centerHz >= state.tone.trebleFrequencyHz -> state.tone.trebleDb
-            else -> state.tone.midDb
-        }
-        return raw.coerceIn(-MAX_BAND_GAIN_DB, MAX_BAND_GAIN_DB)
-    }
-
-    /**
-     * Refuerzo extra del sub-bajo (0–100 Hz) como paso bajo propio.
-     *
-     * Antes el sub se sumaba sólo a la primera banda; con rejillas de menos bandas esa banda
-     * llegaba hasta 250 Hz y el refuerzo se diluía en los medios. Ahora el sub afecta a todas
-     * las bandas por debajo de su corte, con caída suave hacia arriba para que se note
-     * exclusivamente en la zona sub-grave.
-     */
-    private fun subBoostAt(state: EqualizerState, centerHz: Float): Float {
-        val sub = state.tone.subDb
-        if (sub == 0f || centerHz > 100f) return 0f
-        val cutoff = state.tone.subCutoffHz.coerceIn(20f, 100f)
-        // La rampa conserva el signo: con sub negativo también debe atenuar (antes un
-        // `coerceAtLeast(0f)` anulaba todos los cortes de sub-bajo).
-        val shaped = when {
-            centerHz <= cutoff -> sub
-            else -> sub * (1f - (centerHz - cutoff) / (100f - cutoff))
-        }
-        return shaped.coerceIn(-MAX_BAND_GAIN_DB, MAX_BAND_GAIN_DB)
-    }
-
-    /**
-     * Filtros auxiliares del ecualizador (HPF, LPF y estanterías) aplicados sobre la rejilla
-     * de bandas del PreEq, siguiendo el mismo patrón con el que este motor sintetiza tono y
-     * sub-bajo. El camino nativo (Rust) y el web aplican estos filtros como biquads reales;
-     * en el PreEq se reflejan como ganancia por banda.
-     */
-    private fun auxiliaryFilterGainDb(state: EqualizerState, centerHz: Float): Float {
-        if (centerHz <= 0f) return 0f
-        val f = state.filters
-        var gain = 0f
-
-        // Low Shelf: refuerzo amplio en graves, con caída suave hacia medios.
-        if (f.lowShelfEnabled && f.lowShelfGainDb != 0f) {
-            val f0 = f.lowShelfHz.coerceIn(20f, 1000f)
-            gain += if (centerHz <= f0) {
-                f.lowShelfGainDb
-            } else {
-                val ratio = centerHz / f0
-                f.lowShelfGainDb / (1f + (ratio - 1f) * (ratio - 1f) * 2f)
-            }
-        }
-
-        // High Shelf: refuerzo amplio en agudos, con caída suave hacia medios.
-        if (f.highShelfEnabled && f.highShelfGainDb != 0f) {
-            val f0 = f.highShelfHz.coerceIn(1000f, 20000f)
-            gain += if (centerHz >= f0) {
-                f.highShelfGainDb
-            } else {
-                val ratio = f0 / centerHz.coerceAtLeast(10f)
-                f.highShelfGainDb / (1f + (ratio - 1f) * (ratio - 1f) * 2f)
-            }
-        }
-
-        // HPF: atenuación progresiva por debajo del corte (protege de vibraciones y retumbe).
-        if (f.hpfEnabled && centerHz < f.hpfCutoffHz) {
-            gain -= 12f * (1f - centerHz / f.hpfCutoffHz.coerceAtLeast(10f))
-        }
-
-        // LPF: atenuación progresiva por encima del corte (controla el extremo superior).
-        if (f.lpfEnabled && centerHz > f.lpfCutoffHz) {
-            gain -= 12f * (1f - f.lpfCutoffHz.coerceAtLeast(1000f) / centerHz)
-        }
-
-        return gain.coerceIn(-MAX_BAND_GAIN_DB, MAX_BAND_GAIN_DB)
-    }
-
-    /**
-     * Ganancia de tono aplicada por banda en el PreEq: tono paramétrico + refuerzo de sub-bajo.
-     * El tono no se repite en el MBC: se aplica una sola vez aquí.
-     */
-    private fun parametricToneGain(state: EqualizerState, centerHz: Float): Float {
-        val toneBands = state.tone.bands
-        if (toneBands.isEmpty()) {
-            return toneOffset(state, centerHz) + subBoostAt(state, centerHz)
-        }
-        var toneGain = 0f
-        for (tb in toneBands) {
-            if (!tb.enabled) continue
-            val f = tb.frequencyHz.coerceAtLeast(10f)
-            val g = tb.gainDb
-            val q = tb.q.coerceAtLeast(0.1f)
-            when (tb.filterType) {
-                "LOW_SHELF" -> {
-                    if (centerHz <= f) {
-                        toneGain += g
-                    } else {
-                        val ratio = centerHz / f
-                        toneGain += g / (1f + (ratio - 1f) * (ratio - 1f) * q)
-                    }
-                }
-                "HIGH_SHELF" -> {
-                    if (centerHz >= f) {
-                        toneGain += g
-                    } else {
-                        val ratio = f / centerHz.coerceAtLeast(10f)
-                        toneGain += g / (1f + (ratio - 1f) * (ratio - 1f) * q)
-                    }
-                }
-                "NOTCH" -> {
-                    val octaveDist = kotlin.math.abs(kotlin.math.ln(centerHz.coerceAtLeast(10f) / f) / kotlin.math.ln(2f))
-                    if (octaveDist < 0.25f) {
-                        toneGain -= kotlin.math.abs(g)
-                    }
-                }
-                "HIGH_PASS" -> {
-                    if (centerHz < f) {
-                        val ratio = centerHz / f
-                        toneGain -= kotlin.math.abs(g) * (1f - ratio).coerceIn(0f, 1f)
-                    }
-                }
-                "LOW_PASS" -> {
-                    if (centerHz > f) {
-                        val ratio = f / centerHz
-                        toneGain -= kotlin.math.abs(g) * (1f - ratio).coerceIn(0f, 1f)
-                    }
-                }
-                else -> { // PEAKING / bell
-                    val octaveDist = kotlin.math.abs(kotlin.math.ln(centerHz.coerceAtLeast(10f) / f) / kotlin.math.ln(2f))
-                    val weighting = 1f + (octaveDist * q * 2.0f).let { it * it }
-                    toneGain += g / weighting
-                }
-            }
-        }
-        toneGain += subBoostAt(state, centerHz)
-        return toneGain.coerceIn(-MAX_BAND_GAIN_DB, MAX_BAND_GAIN_DB)
-    }
 
     /**
      * Ganancia final de una banda del PreEq: banda + filtros auxiliares + tono + sub-bajo,
-     * aplicada una sola vez. Cuando el módulo de ecualización está en bypass se conservan
-     * tono y sub-bajo, que son controles independientes de la curva gráfica.
+     * aplicada una sola vez. Si el módulo de ecualización está apagado sin activar el bypass
+     * global, el tono y el sub-bajo siguen activos como controles independientes.
      */
     internal fun preEqGainDb(
         state: EqualizerState,
         bandGainDb: Float,
         centerHz: Float,
         eqActive: Boolean
-    ): Float {
-        if (state.bypass) return 0f
-        val tone = parametricToneGain(state, centerHz)
-        val filters = if (eqActive) auxiliaryFilterGainDb(state, centerHz) else 0f
-        val base = if (eqActive) bandGainDb else 0f
-        return (base + filters + tone).coerceIn(-MAX_BAND_GAIN_DB, MAX_BAND_GAIN_DB)
-    }
+    ): Float = FrequencyResponse.preEqBandGainDb(state, bandGainDb, centerHz, eqActive)
 
     /**
      * Ganancia por región para el ecualizador `Equalizer` de sesiones y dispositivos antiguos.
      * Comparte exactamente la misma curva que el PreEq para que ambos caminos suenen igual.
      */
     private fun regionGainForLegacyEq(state: EqualizerState, bandGainDb: Float, centerHz: Float): Float =
-        preEqGainDb(state, bandGainDb, centerHz, eqActive = true)
+        preEqGainDb(state, bandGainDb, centerHz, eqActive = state.modules.equalizer && !state.bypass)
 
     private fun bandGains(state: EqualizerState, count: Int): FloatArray {
         val bands = state.bands.ifEmpty { generateEqualizerBands(count) }
@@ -1048,35 +1015,60 @@ object AuraLineEngine {
     }
 
     /** El efecto existe, está habilitado y conserva el control del hilo de audio. */
-    private fun effectAlive(effect: android.media.audiofx.AudioEffect?): Boolean {
+    private fun effectAlive(effect: AudioEffect?): Boolean {
         if (effect == null) return false
         val enabled = runCatching { effect.enabled }.getOrDefault(false)
-        val controlled = runCatching { effect.hasControl() }.getOrDefault(true)
+        val controlled = runCatching { effect.hasControl() }.getOrDefault(false)
         return enabled && controlled
     }
+
+    private fun effectIsEnabled(effect: AudioEffect?): Boolean =
+        effect != null && runCatching { effect.enabled }.getOrDefault(false)
+
+    private fun effectHasControl(effect: AudioEffect?): Boolean =
+        effect != null && runCatching { effect.hasControl() }.getOrDefault(false)
+
+    private fun sessionHasControl(node: SessionNode): Boolean =
+        effectHasControl(node.dynamicsProcessing) || effectHasControl(node.fallbackEq) ||
+            effectHasControl(node.loudnessEnhancer) || effectHasControl(node.reverb) || effectHasControl(node.virtualizer)
+
+    private fun sessionHasActiveEffect(node: SessionNode): Boolean =
+        effectAlive(node.dynamicsProcessing) || effectAlive(node.fallbackEq) ||
+            effectAlive(node.loudnessEnhancer) || effectAlive(node.reverb) || effectAlive(node.virtualizer)
 
     private fun publish() {
         val app = appContext
         val manager = app?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        val activeOutput = manager?.let { resolveActiveOutput(it) }
-        val device = activeOutput?.device
-        val route = device?.let(::routeOf) ?: AudioRoute.UNKNOWN
-        val routeConfirmed = activeOutput?.confirmed == true
-        activeMediaDeviceId = if (routeConfirmed) device?.id else null
-        activeMediaConfirmed = routeConfirmed
         val sampleRate = manager?.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull() ?: 48000
-
         val connectedOutputs = manager?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
             ?.filter { it.isSink }
             ?.map { AudioOutputDevice(it.id, deviceDisplayName(it), deviceTypeLabel(it.type), routeOf(it)) }
             ?.sortedForDisplay()
             .orEmpty()
         val selectedDevice = resolveSelectedOutputDevice(connectedOutputs, selectedOutputDeviceId)
-        val outputApplied = selectedOutputDeviceId == 0 || selectedDevice != null
+        val outputStatus = oboeOutputStatus
+        val openedDeviceId = outputStatus.openedDeviceId.takeIf { outputStatus.routeConfirmed }
+        val openedDevice = connectedOutputs.firstOrNull { it.id == openedDeviceId }
+        val routeConfirmed = outputStatus.routeConfirmed
+        val requestMatchesPreference = outputStatus.requestedDeviceId == selectedOutputDeviceId
+        val outputSelectionApplied = requestMatchesPreference && outputStatus.selectionApplied
+        val route = if (routeConfirmed) openedDevice?.route ?: AudioRoute.UNKNOWN else AudioRoute.UNKNOWN
+        val outputName = if (routeConfirmed) openedDevice?.displayName ?: openedDeviceId?.let { "Salida Oboe ($it)" } else null
         val outputSelectionMessage = when {
-            selectedOutputDeviceId == 0 -> "Salida predeterminada del sistema."
-            selectedDevice != null -> "Salida seleccionada: ${selectedDevice.displayName}. ${outputRoutingCapabilityNote(selectedDevice, route, routeConfirmed)}"
-            else -> "La salida seleccionada ya no está conectada. Se usa la salida predeterminada hasta que vuelva a estar disponible."
+            !outputStatus.streamStarted -> "Oboe aún no confirma un stream de salida abierto; la selección no se da por aplicada."
+            !requestMatchesPreference ->
+                "La preferencia actual (id $selectedOutputDeviceId) aún no coincide con la solicitud o la salida abierta por Oboe."
+            selectedOutputDeviceId != 0 && outputSelectionApplied ->
+                "Oboe abrió la salida seleccionada ${selectedDevice?.displayName ?: selectedOutputDeviceId.toString()} (id ${outputStatus.openedDeviceId})."
+            selectedOutputDeviceId != 0 && outputStatus.routeConfirmed ->
+                "Se solicitó ${selectedDevice?.displayName ?: "el dispositivo id $selectedOutputDeviceId"}, pero Oboe abrió otra salida (id ${outputStatus.openedDeviceId}); se informa como ruta alternativa."
+            selectedOutputDeviceId != 0 && selectedDevice == null ->
+                "La preferencia seleccionada no está conectada; Oboe todavía no confirma la salida predeterminada de respaldo."
+            selectedOutputDeviceId != 0 ->
+                "El dispositivo está conectado, pero Oboe aún no confirma que lo haya abierto."
+            routeConfirmed ->
+                "Oboe abrió la salida predeterminada (id ${outputStatus.openedDeviceId}); esta confirmación solo corresponde al stream de AuraLine."
+            else -> "Se solicitó la salida predeterminada; la ruta efectiva de Oboe aún no está confirmada."
         }
 
         val globalDpCreated = processing != null
@@ -1087,24 +1079,38 @@ object AuraLineEngine {
         val globalEqEnabled = runCatching { fallbackEq?.enabled == true }.getOrDefault(false)
         val globalEqControlled = runCatching { fallbackEq?.hasControl() == true }.getOrDefault(false)
         val globalEqActive = globalEqCreated && globalEqEnabled && globalEqControlled
+        val sessionDpActive = sessionMap.values.any { effectAlive(it.dynamicsProcessing) }
+        val sessionEqActive = sessionMap.values.any { effectAlive(it.fallbackEq) }
 
-        val controlledSessionNodes = sessionMap.values.filter { node ->
-            node.hasControl && ((node.dynamicsProcessing?.enabled == true) || (node.fallbackEq?.enabled == true))
-        }
+        val controlledSessionNodes = sessionMap.values.filter(::sessionHasActiveEffect)
         val hasControlledSession = controlledSessionNodes.isNotEmpty()
         val sessionDetected = sessionMap.isNotEmpty()
-        val playerIdentified = sessionMap.values.any { !it.packageName.isNullOrBlank() }
-
-        val mediaPlaying = routeConfirmed && hasActiveMediaPlayback(manager)
-        val processingConfirmed = hasControlledSession && mediaPlaying
-        val effectCreated = globalDpCreated || globalEqCreated || sessionMap.values.any { it.dynamicsProcessing != null || it.fallbackEq != null }
-        val effectEnabled = globalDpEnabled || globalEqEnabled || sessionMap.values.any { it.dynamicsProcessing?.enabled == true || it.fallbackEq?.enabled == true }
-        val effectHasControl = globalDpControlled || globalEqControlled || hasControlledSession
+        val activePkg = sessionMap.values.firstOrNull { !it.packageName.isNullOrBlank() }?.packageName
+        // AudioPlaybackConfiguration no expone el ID de sesión del reproductor, así que
+        // la correspondencia no se puede demostrar mediante la API pública disponible.
+        val processingConfirmed = false
+        // El broadcast identifica quién abrió el efecto, no qué reproductor está activo ahora.
+        val playerIdentified = processingConfirmed && !activePkg.isNullOrBlank()
+        val effectCreated = globalDpCreated || globalEqCreated || loudnessEnhancer != null || reverb != null || virtualizer != null || sessionMap.values.any {
+            it.dynamicsProcessing != null || it.fallbackEq != null || it.loudnessEnhancer != null || it.reverb != null || it.virtualizer != null
+        }
+        val effectEnabled = globalDpEnabled || globalEqEnabled || effectIsEnabled(loudnessEnhancer) || effectIsEnabled(reverb) || effectIsEnabled(virtualizer) || sessionMap.values.any {
+            effectIsEnabled(it.dynamicsProcessing) || effectIsEnabled(it.fallbackEq) || effectIsEnabled(it.loudnessEnhancer) ||
+                effectIsEnabled(it.reverb) || effectIsEnabled(it.virtualizer)
+        }
+        val anyEffectHasControl = globalDpControlled || globalEqControlled || effectHasControl(loudnessEnhancer) ||
+            effectHasControl(reverb) || effectHasControl(virtualizer) || sessionMap.values.any(::sessionHasControl)
 
         val stages = mutableListOf<EffectStage>()
-        if (globalDpActive || hasControlledSession) {
+        if (globalDpActive || sessionDpActive) {
             stages.add(EffectStage("DynamicsProcessing", true, if (hasControlledSession) "Cadena por sesión activa" else "Cadena global creada"))
-            stages.add(EffectStage("PreEQ", desired.modules.equalizer && !desired.bypass, "${builtBandCount.coerceAtLeast(desired.numBands)} bandas"))
+            stages.add(
+                EffectStage(
+                    "PreEQ",
+                    !desired.bypass && (desired.modules.equalizer || hasToneProcessing(desired)),
+                    if (desired.modules.equalizer) "${builtBandCount.coerceAtLeast(desired.numBands)} bandas" else "Tono paramétrico"
+                )
+            )
             stages.add(
                 EffectStage(
                     "Filtros auxiliares",
@@ -1116,22 +1122,31 @@ object AuraLineEngine {
             )
             stages.add(EffectStage("MBC", desired.modules.compressor && !desired.bypass, "3 bandas"))
             stages.add(EffectStage("Limitador", desired.modules.limiter && !desired.bypass, "True-Peak Limiter"))
-        } else if (globalEqActive) {
+        } else if (globalEqActive || sessionEqActive) {
             stages.add(EffectStage("Equalizer", true, "Modo compatibilidad"))
         } else if (effectCreated) {
             stages.add(EffectStage("DynamicsProcessing", false, "Efecto creado sin control confirmado"))
         }
+        val globalPreampActive = effectAlive(loudnessEnhancer)
+        val sessionPreampActive = sessionMap.values.any { effectAlive(it.loudnessEnhancer) }
+        if (globalPreampActive || sessionPreampActive) {
+            val detail = when {
+                globalPreampActive && sessionPreampActive -> "Preamp/headroom aplicado por cadena"
+                globalPreampActive -> "Preamp/headroom global aplicado una vez"
+                else -> "Preamp/headroom aplicado por sesión"
+            }
+            stages.add(EffectStage("LoudnessEnhancer", true, detail))
+        }
 
-        val reverbActive = (reverb != null && effectAlive(reverb)) || sessionMap.values.any { it.reverb != null && effectAlive(it.reverb) }
+        val reverbActive = effectAlive(reverb) || sessionMap.values.any { effectAlive(it.reverb) }
         if (reverbActive) stages.add(EffectStage("Reverb", true, "Reverberación activa"))
-        val virtualizerActive = (virtualizer != null && effectAlive(virtualizer)) || sessionMap.values.any { it.virtualizer != null && effectAlive(it.virtualizer) }
+        val virtualizerActive = effectAlive(virtualizer) || sessionMap.values.any { effectAlive(it.virtualizer) }
         if (virtualizerActive) stages.add(EffectStage("Virtualizer", true, "Expansión estéreo"))
 
         val sessions = sessionMap.values.map { node ->
             val ownerLabel = node.packageName?.let(::friendlyPackageName) ?: "Sesión ${node.sessionId}"
             AudioSession(id = node.sessionId, owner = ownerLabel, global = false)
         }
-        val activePkg = sessionMap.values.firstOrNull { !it.packageName.isNullOrBlank() }?.packageName
 
         val processingState: AudioProcessingState
         val stateDescription: String
@@ -1145,16 +1160,16 @@ object AuraLineEngine {
             val primary = sessions.first()
             processingState = AudioProcessingState.PROCESSING_AUDIO
             stateDescription = "Sesión controlada: ${primary.owner} (Sesión ${primary.id}) hacia ${routeLabel(route, routeConfirmed)}. Confirmación por API: no es prueba acústica."
-            confirmationNote = "Confirmado por sesión + control de efecto + reproducción media activa."
+            confirmationNote = "Confirmado por ID de sesión coincidente, reproducción activa y efecto habilitado con control."
         } else if (hasControlledSession) {
             val primary = sessions.first()
             processingState = AudioProcessingState.SESSION_CONTROLLED
-            stateDescription = "Sesión detectada y controlada: ${primary.owner} (Sesión ${primary.id}). No se confirma audio reproduciéndose ahora."
-            confirmationNote = "Efecto creado/habilitado/con control, pero sin reproducción media activa confirmada."
+            stateDescription = "Sesión detectada y efecto controlado: ${primary.owner} (Sesión ${primary.id}); Android no expone un vínculo público con el reproductor activo, así que no se confirma que procese esa reproducción."
+            confirmationNote = "La sesión está detectada, pero no se puede demostrar su correspondencia con el reproductor que genera el audio."
         } else if (sessionDetected) {
-            processingState = AudioProcessingState.AVAILABLE_NO_SESSION
-            stateDescription = "Sesión detectada${if (playerIdentified) " (${friendlyPackageName(activePkg ?: "")})" else ""}, pero el efecto no tiene control confirmado."
-            confirmationNote = "Detección de sesión no equivale a procesamiento confirmado."
+            processingState = AudioProcessingState.SESSION_DETECTED_UNVERIFIED
+            stateDescription = "Sesión de efecto detectada${activePkg?.let { " abierta por ${friendlyPackageName(it)}" } ?: ""}, pero el efecto no tiene control confirmado y no se puede validar que haya reproducción activa."
+            confirmationNote = "El emisor del broadcast no demuestra que esa aplicación esté reproduciendo audio ahora."
         } else if (globalDpActive || globalEqActive) {
             val isSamsung = Build.MANUFACTURER.contains("samsung", ignoreCase = true)
             processingState = if (isSamsung) AudioProcessingState.LIMITED_COMPATIBILITY else AudioProcessingState.AVAILABLE_NO_SESSION
@@ -1179,23 +1194,27 @@ object AuraLineEngine {
             globalScope = desired.motorEnabled && !hasControlledSession,
             route = route,
             sampleRateHz = sampleRate,
-            outputName = device?.let(::deviceDisplayName),
+            outputName = outputName,
             channels = 2,
             stages = stages,
             sessions = sessions,
             processingState = processingState,
             stateDescription = stateDescription,
-            activePackageName = activePkg,
+            activePackageName = activePkg.takeIf { processingConfirmed },
             lastError = lastError,
             outputRouteConfirmed = routeConfirmed,
-            activeOutputDeviceId = if (routeConfirmed) device?.id else null,
+            activeOutputDeviceId = openedDeviceId,
             selectedOutputDeviceId = selectedOutputDeviceId,
             selectedOutputDeviceName = selectedDevice?.displayName ?: if (selectedOutputDeviceId == 0) "Predeterminada del sistema" else null,
-            outputSelectionApplied = outputApplied,
+            connectedOutputDeviceIds = connectedOutputs.map { it.id },
+            requestedOutputDeviceId = outputStatus.requestedDeviceId,
+            predictedOutputDeviceId = null,
+            openedOutputDeviceId = outputStatus.openedDeviceId,
+            outputSelectionApplied = outputSelectionApplied,
             outputSelectionMessage = outputSelectionMessage,
             effectCreated = effectCreated,
             effectEnabled = effectEnabled,
-            effectHasControl = effectHasControl,
+            effectHasControl = anyEffectHasControl,
             sessionDetected = sessionDetected,
             playerIdentified = playerIdentified,
             processingConfirmed = processingConfirmed,
@@ -1217,38 +1236,15 @@ object AuraLineEngine {
         else -> pkg.substringAfterLast('.')
     }
 
-    private fun hasActiveMediaPlayback(manager: AudioManager?): Boolean {
-        if (manager == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
-        return runCatching {
-            manager.activePlaybackConfigurations.any { config ->
-                config.audioAttributes?.usage == AudioAttributes.USAGE_MEDIA
-            }
-        }.getOrDefault(false)
-    }
-
-    private fun outputRoutingCapabilityNote(
-        selected: AudioOutputDevice,
-        activeRoute: AudioRoute,
-        routeConfirmed: Boolean
-    ): String {
-        val routeNote = if (routeConfirmed) "Ruta activa confirmada: ${activeRoute.label}." else "Ruta activa no confirmada por reproducción."
-        return when (selected.route) {
-            AudioRoute.BLUETOOTH, AudioRoute.USB, AudioRoute.WIRED_HEADSET, AudioRoute.SPEAKER ->
-                "Se aplicará al motor nativo/Oboe cuando esté disponible. $routeNote"
-            AudioRoute.UNKNOWN -> routeNote
-        }
-    }
 
     private fun registerDeviceCallback(context: Context) {
         if (deviceCallback != null) return
         val callback = object : AudioDeviceCallback() {
             override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
-                publish()
                 reapplySoon()
             }
 
             override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
-                publish()
                 reapplySoon()
             }
         }
@@ -1270,13 +1266,13 @@ object AuraLineEngine {
                 val newRate = manager?.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull() ?: 0
                 if (newRate > 0 && _status.value.sampleRateHz > 0 && newRate != _status.value.sampleRateHz) {
                     Log.i(TAG, "Cambio de frecuencia de salida detectado (${_status.value.sampleRateHz} -> $newRate Hz). Reconstruyendo DSP.")
-                    runCatching { processing?.release() }
+                    releaseEffect(processing)
                     processing = null
                     builtBandCount = 0
                 }
                 runCatching { applyEngine(desired) }
-                publish()
             }
+            publish()
         }
     }
 
@@ -1309,46 +1305,6 @@ object AuraLineEngine {
         else -> "Salida de audio"
     }
 
-    private data class ActiveOutput(val device: AudioDeviceInfo?, val confirmed: Boolean)
-
-    /**
-     * Ruta activa real solo cuando Android expone una reproducción media activa con dispositivo.
-     * Si no hay confirmación, se devuelve una estimación etiquetada como no confirmada.
-     */
-    private fun resolveActiveOutput(manager: AudioManager): ActiveOutput {
-        resolveActiveMediaOutputId(manager)?.let { id ->
-            val device = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.id == id }
-            if (device != null) return ActiveOutput(device, true)
-        }
-        val fallback = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-            .filter { it.isSink }
-            .sortedWith(compareByDescending<AudioDeviceInfo> { routePriority(it) }.thenBy { it.id })
-            .firstOrNull()
-        return ActiveOutput(fallback, false)
-    }
-
-    private fun routePriority(device: AudioDeviceInfo): Int = when {
-        isBluetoothType(device.type) -> 5
-        device.type == AudioDeviceInfo.TYPE_USB_HEADSET || device.type == AudioDeviceInfo.TYPE_USB_DEVICE -> 4
-        device.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || device.type == AudioDeviceInfo.TYPE_WIRED_HEADSET -> 3
-        device.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> 2
-        else -> 1
-    }
-
-    private fun resolveActiveMediaOutputId(manager: AudioManager): Int? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
-        val configs = runCatching { manager.activePlaybackConfigurations }.getOrNull().orEmpty()
-        val mediaConfig = configs.firstOrNull { config ->
-            config.audioAttributes?.usage == AudioAttributes.USAGE_MEDIA
-        } ?: return null
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
-        return runCatching { mediaConfig.audioDeviceInfo?.id }
-            .getOrNull()
-            ?.takeIf { it != 0 }
-    }
-
-    /** Compatibilidad con llamadas antiguas: devuelve la ruta real/estimada actual. */
-    private fun pickOutput(manager: AudioManager): AudioDeviceInfo? = resolveActiveOutput(manager).device
 
     private fun routeOf(device: AudioDeviceInfo): AudioRoute = when {
         device.type == AudioDeviceInfo.TYPE_USB_HEADSET || device.type == AudioDeviceInfo.TYPE_USB_DEVICE -> AudioRoute.USB
@@ -1357,7 +1313,4 @@ object AuraLineEngine {
         device.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> AudioRoute.SPEAKER
         else -> AudioRoute.UNKNOWN
     }
-
-    private fun currentRoute(manager: AudioManager): AudioRoute =
-        resolveActiveOutput(manager).device?.let(::routeOf) ?: AudioRoute.UNKNOWN
 }

@@ -20,8 +20,8 @@ enum class AcousticRegion(
 }
 
 /**
- * Q unificado para el ecualizador gráfico en todos los motores (Web Audio, Android nativo y Rust).
- * Valor coherente con la rejilla logarítmica de 25 bandas (~3.46, ancho de banda adaptado).
+ * Q usado por los backends biquad (Oboe/Web/Rust). Android DynamicsProcessing usa
+ * bandas delimitadas por cutoff y no expone Q para su etapa PreEQ.
  */
 const val EQ_BAND_Q: Float = 3.46f
 

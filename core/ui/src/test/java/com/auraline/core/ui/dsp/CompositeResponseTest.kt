@@ -1,6 +1,7 @@
 package com.auraline.core.ui.dsp
 
 import com.auraline.core.domain.EqBand
+import com.auraline.core.domain.EqFilters
 import com.auraline.core.domain.EqualizerState
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -9,7 +10,7 @@ class CompositeResponseTest {
 
     @Test
     fun flatStateGivesZeroDbAcrossEntireRange() {
-        val state = EqualizerState(autoPreamp = false)
+        val state = EqualizerState(autoPreamp = false, filters = EqFilters(hpfEnabled = false))
         val testFrequencies = listOf(20f, 50f, 100f, 500f, 1000f, 5000f, 10000f, 20000f)
 
         for (freq in testFrequencies) {

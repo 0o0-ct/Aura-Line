@@ -10,8 +10,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -41,7 +43,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.auraline.app.domain.AuraLineViewModel
+import com.auraline.core.domain.AudioProcessingState
 import com.auraline.core.domain.EqualizerState
+import com.auraline.core.domain.FactoryPreset
+import com.auraline.core.domain.FactoryPresets
+import com.auraline.core.domain.PresetCategory
 import com.auraline.core.ui.components.AuraChip
 import com.auraline.core.ui.components.AuraChipState
 import com.auraline.core.ui.components.AuraDepth
@@ -58,11 +64,14 @@ import com.auraline.core.ui.theme.AuraTheme
 fun PerfilesScreen(viewModel: AuraLineViewModel) {
     val state by viewModel.state.collectAsState()
     val settings by viewModel.settings.collectAsState()
+    val engine by viewModel.engine.collectAsState()
     val presets by viewModel.presets.collectAsState()
     val colors = AuraTheme.colors
     val haptic = hapticFeedback()
 
     var newPresetName by remember { mutableStateOf("") }
+    var factoryPresetSearch by remember { mutableStateOf("") }
+    var factoryPresetCategory by remember { mutableStateOf<PresetCategory?>(PresetCategory.GENRES) }
 
     Column(
         modifier = Modifier
@@ -72,6 +81,18 @@ fun PerfilesScreen(viewModel: AuraLineViewModel) {
             .padding(top = LocalHeaderHeight.current + 12.dp, bottom = LocalBottomBarHeight.current + 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        FactoryPresetLibraryCard(
+            activePresetName = state.presetName,
+            motorEnabled = state.motorEnabled,
+            captureMode = settings.captureMode,
+            processingState = engine.processingState,
+            searchQuery = factoryPresetSearch,
+            onSearchQueryChange = { factoryPresetSearch = it },
+            selectedCategory = factoryPresetCategory,
+            onCategorySelected = { factoryPresetCategory = it },
+            onApplyPreset = { viewModel.applyFactoryPreset(it) }
+        )
+
         // 1. Preajustes según Salida (Perfiles Inteligentes)
         OutputProfilesCard(
             profilesByOutput = settings.profilesByOutput,
@@ -98,6 +119,175 @@ fun PerfilesScreen(viewModel: AuraLineViewModel) {
             },
             onApplyPreset = { viewModel.applyPreset(it) },
             onDeletePreset = { viewModel.deletePreset(it) }
+        )
+    }
+}
+
+@Composable
+private fun FactoryPresetLibraryCard(
+    activePresetName: String,
+    motorEnabled: Boolean,
+    captureMode: Boolean,
+    processingState: AudioProcessingState,
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
+    selectedCategory: PresetCategory?,
+    onCategorySelected: (PresetCategory?) -> Unit,
+    onApplyPreset: (String) -> Unit
+) {
+    val colors = AuraTheme.colors
+    val haptic = hapticFeedback()
+    val categories = listOf<Pair<PresetCategory?, String>>(null to "Todos") +
+        PresetCategory.values().map { it to it.label }
+    val audioNotice = when {
+        !motorEnabled -> "El preset cambia la curva, pero no se procesa audio mientras el motor esté apagado. Enciéndelo con el interruptor superior."
+        captureMode -> "Modo captura activo: solo procesa apps que permiten capturar audio; la fuente original podría oírse duplicada."
+        processingState == AudioProcessingState.LIMITED_COMPATIBILITY -> "Samsung no garantiza que el efecto global alcance otras apps. Para probarlo, activa Ajustes → Modo captura (experimental) y autoriza la captura; puede duplicar audio y algunas apps la bloquean."
+        processingState == AudioProcessingState.AVAILABLE_NO_SESSION ||
+            processingState == AudioProcessingState.SESSION_CONTROLLED ||
+            processingState == AudioProcessingState.SESSION_DETECTED_UNVERIFIED ->
+            "La curva está aplicada, pero Android no confirma una sesión de reproducción compatible. En Samsung, prueba Ajustes → Modo captura (experimental) con autorización del sistema."
+        processingState == AudioProcessingState.PROCESSING_ERROR -> "El motor reporta un error de procesamiento; revisa Diagnóstico antes de evaluar el preset."
+        else -> null
+    }
+    val filteredPresets = FactoryPresets.filter { preset ->
+        (selectedCategory == null || preset.category == selectedCategory) &&
+            (searchQuery.isBlank() || listOf(
+                preset.name,
+                preset.hint,
+                preset.description,
+                preset.recommendedUse
+            ).any { it.contains(searchQuery, ignoreCase = true) })
+    }
+
+    AuraSurface(
+        depth = AuraDepth.Raised,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                text = "BÓVEDA DE ECUALIZADORES",
+                color = colors.textPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.5.sp,
+                modifier = Modifier.semantics { heading() }
+            )
+            Text(
+                text = "${FactoryPresets.size} perfiles de fábrica por género, uso e instrumento. Toca uno para aplicarlo a las bandas.",
+                color = colors.textSecondary,
+                fontSize = 12.sp
+            )
+            audioNotice?.let { notice ->
+                Text(
+                    text = notice,
+                    color = colors.warning,
+                    fontSize = 11.sp
+                )
+            }
+
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = onSearchQueryChange,
+                placeholder = { Text("Buscar género, subgénero o perfil") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = colors.textPrimary,
+                    unfocusedTextColor = colors.textPrimary,
+                    focusedBorderColor = colors.accent
+                )
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                categories.forEach { (category, label) ->
+                    AuraChip(
+                        label = label,
+                        state = if (category == selectedCategory) AuraChipState.Selected else AuraChipState.Default,
+                        onClick = {
+                            haptic()
+                            onCategorySelected(category)
+                        }
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (filteredPresets.isEmpty()) {
+                    Text(
+                        text = "No hay perfiles que coincidan con la búsqueda.",
+                        color = colors.textSecondary,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
+                } else {
+                    filteredPresets.forEach { preset ->
+                        FactoryPresetItem(
+                            preset = preset,
+                            selected = preset.name == activePresetName,
+                            onClick = {
+                                haptic()
+                                onApplyPreset(preset.name)
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FactoryPresetItem(
+    preset: FactoryPreset,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = AuraTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) colors.accent.copy(alpha = 0.2f) else colors.neumorphicCavity)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                text = preset.name,
+                color = if (selected) colors.accent else colors.textPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = preset.hint,
+                color = colors.textSecondary,
+                fontSize = 12.sp
+            )
+            Text(
+                text = preset.recommendedUse,
+                color = colors.textSecondary,
+                fontSize = 11.sp
+            )
+        }
+        Text(
+            text = if (selected) "ACTIVO" else "APLICAR",
+            color = colors.accent,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold
         )
     }
 }

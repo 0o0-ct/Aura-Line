@@ -1,11 +1,18 @@
 package com.auraline.app.audio
 
 import android.content.Context
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
-import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
+import com.auraline.core.audio.AuraLineEngine
 import com.auraline.core.domain.EqualizerState
+import com.auraline.core.domain.FrequencyResponse
+import com.auraline.core.domain.OboeOutputStatus
 import com.auraline.core.domain.bandCenterHz
+import com.auraline.core.domain.requiresBluetoothHeadroom
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -54,6 +61,12 @@ object NativeEngineBridge {
     private var initialized = false
     private var configured = false
     private var activeSampleRate = 48000
+    @Volatile private var selectedOutputDeviceId = 0
+    @Volatile private var latestState: EqualizerState? = null
+    @Volatile private var outputRouteRequiresBluetoothHeadroom = true
+    private var deviceCallback: AudioDeviceCallback? = null
+    private val outputDeviceStatusBuffer = IntArray(3)
+    private var lastOutputDeviceStatus: OboeOutputStatus? = null
 
     fun initialize(context: Context) {
         if (configured) return
@@ -61,6 +74,7 @@ object NativeEngineBridge {
         val rate = manager?.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull() ?: 48000
         activeSampleRate = rate
         configured = true
+        registerOutputDeviceCallback(context.applicationContext)
         // No abrir el stream Oboe aquí: se abre bajo demanda para evitar salida silenciosa permanente.
     }
 
@@ -70,8 +84,9 @@ object NativeEngineBridge {
         try {
             NativeEngine.init(sampleRate)
             activeSampleRate = sampleRate
-            initialized = true
             Log.i(TAG, "NativeEngine inicializado a $sampleRate Hz")
+            refreshOutputDeviceStatus()
+            initialized = true
             startTelemetryPoller()
         } catch (t: Throwable) {
             Log.e(TAG, "Error al inicializar NativeEngine: ${t.message}")
@@ -83,6 +98,7 @@ object NativeEngineBridge {
         telemetryJob = scope.launch {
             while (isActive) {
                 if (NativeEngine.isAvailable() && initialized) {
+                    refreshOutputDeviceStatus()
                     val raw = NativeEngine.readTelemetry()
                     val toDb = { lin: Float ->
                         if (lin > 0.000001f) (20.0f * kotlin.math.log10(lin)).coerceIn(-90f, 6f) else -90f
@@ -110,7 +126,9 @@ object NativeEngineBridge {
         }
     }
 
+    @Synchronized
     fun syncState(state: EqualizerState) {
+        latestState = state
         if (!NativeEngine.isAvailable()) return
         if (!initialized) {
             if (state.motorEnabled) ensureRunning() else return
@@ -118,16 +136,18 @@ object NativeEngineBridge {
 
         try {
             NativeEngine.setBypass(state.bypass)
-            NativeEngine.setPreampGain(state.preampDb)
 
-            val bands = state.bands.ifEmpty { com.auraline.core.domain.generateEqualizerBands(state.numBands) }
-            val numBands = state.numBands.coerceIn(20, 25)
+            val bands = FrequencyResponse.activeBands(state, state.bands)
+            val numBands = bands.size
+            val nativeGains = FrequencyResponse.effectiveBandGains(state, bands)
+            val isBluetooth = outputRouteRequiresBluetoothHeadroom
+            NativeEngine.setBluetoothRoute(isBluetooth)
+            NativeEngine.setPreampGain(FrequencyResponse.flatGainDb(state, nativeGains, isBluetooth))
             for (i in 0 until numBands) {
                 val band = bands.getOrNull(i)
                 if (band != null) {
                     val center = bandCenterHz(bands, i)
-                    val effectiveGain = if (state.bypass || !band.enabled || !state.modules.equalizer) 0f else band.gainDb
-                    NativeEngine.setEqBand(i, center, effectiveGain, band.q)
+                    NativeEngine.setEqBand(i, center, nativeGains[i], band.q)
                 }
             }
 
@@ -179,7 +199,11 @@ object NativeEngineBridge {
             // Limiter
             NativeEngine.setLimiter(
                 enabled = state.modules.limiter && !state.bypass,
-                ceilingDb = comp.limiterCeiling
+                ceilingDb = if (isBluetooth) {
+                    minOf(-1.5f, comp.limiterCeiling.coerceIn(-12f, 0f))
+                } else {
+                    comp.limiterCeiling.coerceIn(-12f, -0.2f)
+                }
             )
 
             // Nota: `setBassEnhancement` / `setSubBass` / `setBassMono` no están implementadas
@@ -227,8 +251,61 @@ object NativeEngineBridge {
     }
 
     fun setOutputDevice(deviceId: Int) {
+        selectedOutputDeviceId = deviceId.coerceAtLeast(0)
         if (!NativeEngine.isAvailable()) return
-        runCatching { NativeEngine.setOutputDevice(deviceId) }
-            .onFailure { Log.w(TAG, "No se pudo aplicar salida nativa $deviceId: ${it.message}") }
+        runCatching {
+            NativeEngine.setOutputDevice(selectedOutputDeviceId)
+            refreshOutputDeviceStatus()
+        }.onFailure { Log.w(TAG, "No se pudo aplicar salida nativa $deviceId: ${it.message}") }
+    }
+
+    @Synchronized
+    private fun refreshOutputDeviceStatus() {
+        if (!NativeEngine.isAvailable()) return
+        runCatching {
+            NativeEngine.getOutputDeviceStatus(outputDeviceStatusBuffer)
+            val status = OboeOutputStatus(
+                requestedDeviceId = outputDeviceStatusBuffer[0],
+                openedDeviceId = outputDeviceStatusBuffer[1].takeIf { it >= 0 },
+                streamStarted = outputDeviceStatusBuffer[2] == 1
+            )
+            if (status != lastOutputDeviceStatus) {
+                lastOutputDeviceStatus = status
+                AuraLineEngine.updateOboeOutputStatus(status)
+            }
+            val openedRoute = status.openedDeviceId?.let { openedId ->
+                AuraLineEngine.getOutputDevices().firstOrNull { it.id == openedId }?.route
+            }
+            val requiresBluetoothHeadroom = openedRoute?.requiresBluetoothHeadroom() ?: true
+            val routeChanged = requiresBluetoothHeadroom != outputRouteRequiresBluetoothHeadroom
+            outputRouteRequiresBluetoothHeadroom = requiresBluetoothHeadroom
+            if (routeChanged && initialized) latestState?.let(::syncState)
+        }.onFailure { Log.w(TAG, "No se pudo consultar la salida Oboe: ${it.message}") }
+    }
+
+    private fun registerOutputDeviceCallback(context: Context) {
+        if (deviceCallback != null) return
+        val manager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        val callback = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                reopenOutputRoute()
+            }
+
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                reopenOutputRoute()
+            }
+        }
+        runCatching {
+            manager.registerAudioDeviceCallback(callback, Handler(Looper.getMainLooper()))
+            deviceCallback = callback
+        }.onFailure { Log.w(TAG, "No se pudo observar cambios de dispositivos: ${it.message}") }
+    }
+
+    private fun reopenOutputRoute() {
+        if (!NativeEngine.isAvailable()) return
+        runCatching {
+            NativeEngine.reopenOutputStream()
+            refreshOutputDeviceStatus()
+        }.onFailure { Log.w(TAG, "No se pudo reabrir la ruta Oboe: ${it.message}") }
     }
 }

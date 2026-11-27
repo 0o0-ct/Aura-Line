@@ -52,6 +52,9 @@ import com.auraline.core.domain.clampBassCrossHz
 import com.auraline.core.domain.toneBoostMarginFor
 import com.auraline.core.domain.focusFor
 import com.auraline.core.domain.generateEqualizerBands
+import com.auraline.core.domain.withFactoryPreset
+import com.auraline.core.domain.resetAllBandValues
+import com.auraline.core.domain.resetBandValue
 import com.auraline.core.domain.resolveFocus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -550,12 +553,11 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
     }
 
     override fun resetBand(bandId: Int) {
-        val current = _state.value
-        val baseBands = current.bands.ifEmpty { generateEqualizerBands(current.numBands) }
-        val bands = baseBands.map { band ->
-            if (band.id == bandId) band.copy(gainDb = 0f, enabled = true) else band
-        }
-        saveState(current.copy(bands = bands, presetName = "Personalizado"))
+        saveState(_state.value.resetBandValue(bandId))
+    }
+
+    override fun resetAllBands() {
+        saveState(_state.value.resetAllBandValues())
     }
 
     override fun resetBandGroup(region: com.auraline.core.domain.AcousticRegion) {
@@ -711,29 +713,7 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
 
     override fun applyFactoryPreset(name: String): Boolean {
         val preset = FactoryPresets.firstOrNull { it.name == name } ?: return false
-        val current = _state.value
-        val bands = current.bands.ifEmpty { generateEqualizerBands(current.numBands) }
-        val centers = bands.indices.map { bandCenterHz(bands, it) }
-        val gains = FloatArray(bands.size)
-
-        val limit = current.gainRangeDb.coerceIn(6f, 36f)
-        if (preset.name == "Plano" || preset.gains.isEmpty()) {
-            val flattened = bands.map { it.copy(gainDb = 0f) }
-            saveState(current.copy(bands = flattened, presetName = preset.name))
-            return true
-        }
-
-        val scale = limit / 12f
-        preset.gains.forEach { (frequency, gain) ->
-            val index = centers.indices.minByOrNull { abs(centers[it] - frequency) } ?: return@forEach
-            // Escala según el rango de dB seleccionado por el usuario sin quedar topado
-            val scaled = (gain * scale).coerceIn(-limit, limit)
-            val rounded = Math.round(scaled * 10f) / 10f
-            gains[index] = (gains[index] + rounded).coerceIn(-limit, limit)
-        }
-
-        val tuned = bands.mapIndexed { index, band -> band.copy(gainDb = gains[index]) }
-        saveState(current.copy(bands = tuned, presetName = preset.name))
+        saveState(_state.value.withFactoryPreset(preset))
         return true
     }
 

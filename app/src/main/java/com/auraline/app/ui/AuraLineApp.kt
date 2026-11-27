@@ -2,6 +2,9 @@ package com.auraline.app.ui
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
@@ -69,6 +72,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.auraline.app.audio.AudioForegroundService
 import com.auraline.app.domain.AuraLineViewModel
 import com.auraline.core.ui.components.AuraStatusPill
@@ -116,6 +121,7 @@ fun AuraLineApp(viewModel: AuraLineViewModel) {
     val settings by viewModel.settings.collectAsState()
     val engine by viewModel.engine.collectAsState()
     val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
     DisposableEffect(Unit) {
         (context as? Activity)?.let { FaderJankMonitor.install(it) }
         onDispose { }
@@ -124,6 +130,7 @@ fun AuraLineApp(viewModel: AuraLineViewModel) {
     val haptic = hapticFeedback()
     val scope = rememberCoroutineScope()
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    var fadersFullscreen by rememberSaveable { mutableStateOf(false) }
     var autoChecked by rememberSaveable { mutableStateOf(false) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
@@ -149,6 +156,23 @@ fun AuraLineApp(viewModel: AuraLineViewModel) {
         }
     }
 
+    DisposableEffect(activity, fadersFullscreen) {
+        if (activity == null || !fadersFullscreen) {
+            onDispose { }
+        } else {
+            val previousOrientation = activity.requestedOrientation
+            val insetsController = WindowInsetsControllerCompat(activity.window, activity.window.decorView)
+            insetsController.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            insetsController.hide(WindowInsetsCompat.Type.systemBars())
+            onDispose {
+                insetsController.show(WindowInsetsCompat.Type.systemBars())
+                activity.requestedOrientation = previousOrientation
+            }
+        }
+    }
+
     BackHandler(enabled = tab != 0 || showSettings || showDiagnostics) {
         if (showDiagnostics) {
             showDiagnostics = false
@@ -157,6 +181,10 @@ fun AuraLineApp(viewModel: AuraLineViewModel) {
         } else {
             tab = 0
         }
+    }
+
+    BackHandler(enabled = fadersFullscreen) {
+        fadersFullscreen = false
     }
 
     CompositionLocalProvider(
@@ -199,7 +227,7 @@ fun AuraLineApp(viewModel: AuraLineViewModel) {
                         .fillMaxSize()
                         .padding(innerPadding)
                 ) {
-                    if (expanded && !showSettings && !showDiagnostics) {
+                    if (expanded && !showSettings && !showDiagnostics && !fadersFullscreen) {
                         SideRail(
                             selected = tab,
                             accent = accent,
@@ -216,7 +244,10 @@ fun AuraLineApp(viewModel: AuraLineViewModel) {
                         Box(
                             modifier = Modifier
                                 .fillMaxHeight()
-                                .widthIn(max = MaxContentWidth)
+                                .then(
+                                    if (fadersFullscreen) Modifier.fillMaxWidth()
+                                    else Modifier.widthIn(max = MaxContentWidth)
+                                )
                         ) {
                             if (showDiagnostics) {
                                 DiagnosticsScreen(
@@ -231,7 +262,11 @@ fun AuraLineApp(viewModel: AuraLineViewModel) {
                             } else {
                                 when (tab) {
                                     0 -> AhoraScreen(viewModel = viewModel)
-                                    1 -> AdjustScreen(viewModel = viewModel)
+                                    1 -> AdjustScreen(
+                                        viewModel = viewModel,
+                                        fadersFullscreen = fadersFullscreen,
+                                        onToggleFadersFullscreen = { fadersFullscreen = !fadersFullscreen }
+                                    )
                                     2 -> SonidoScreen(viewModel = viewModel)
                                     else -> PerfilesScreen(viewModel = viewModel)
                                 }
@@ -241,31 +276,33 @@ fun AuraLineApp(viewModel: AuraLineViewModel) {
                 }
             }
 
-            FloatingHeader(
-                title = if (showDiagnostics) "Diagnóstico" else if (showSettings) "Ajustes" else destinations[tab].label,
-                state = state,
-                engine = engine,
-                showSettings = showSettings,
-                onOpenSettings = {
-                    haptic()
-                    showSettings = !showSettings
-                },
-                onMotorChanged = { enabled ->
-                    viewModel.toggleMotor(enabled)
-                    scope.launch {
-                        snackbar.showSnackbar(
-                            if (enabled) "Motor de audio encendido" else "Motor de audio apagado"
-                        )
-                    }
-                },
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .onGloballyPositioned { coords ->
-                        with(density) { headerHeight = coords.size.height.toDp() }
-                    }
-            )
+            if (!fadersFullscreen) {
+                FloatingHeader(
+                    title = if (showDiagnostics) "Diagnóstico" else if (showSettings) "Ajustes" else destinations[tab].label,
+                    state = state,
+                    engine = engine,
+                    showSettings = showSettings,
+                    onOpenSettings = {
+                        haptic()
+                        showSettings = !showSettings
+                    },
+                    onMotorChanged = { enabled ->
+                        viewModel.toggleMotor(enabled)
+                        scope.launch {
+                            snackbar.showSnackbar(
+                                if (enabled) "Motor de audio encendido" else "Motor de audio apagado"
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .onGloballyPositioned { coords ->
+                            with(density) { headerHeight = coords.size.height.toDp() }
+                        }
+                )
+            }
 
-            if (!expanded && !showSettings && !showDiagnostics) {
+            if (!expanded && !showSettings && !showDiagnostics && !fadersFullscreen) {
                 FloatingDock(
                     selected = tab,
                     accent = accent,
@@ -279,6 +316,12 @@ fun AuraLineApp(viewModel: AuraLineViewModel) {
             }
         }
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 @Composable

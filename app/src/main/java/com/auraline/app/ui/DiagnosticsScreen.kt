@@ -129,8 +129,18 @@ fun DiagnosticsScreen(
             appendLine("=== INFORME DE DIAGNÓSTICO AURALINE ===")
             appendLine("Dispositivo: ${Build.MANUFACTURER.uppercase()} ${Build.MODEL} (${Build.DEVICE})")
             appendLine("Android SDK: ${Build.VERSION.SDK_INT} (${Build.VERSION.RELEASE})")
-            appendLine("Estado del motor: ${if (engineStatus.processingConfirmed) "CONFIRMADO" else if (engineStatus.running) "ACTIVO" else "INACTIVO"}")
-            appendLine("Ruta de audio: ${engineStatus.routeLabel} (${engineStatus.outputName ?: "Altavoz"})")
+            appendLine("Motor AuraLine: ${if (engineStatus.running) "ENCENDIDO" else "APAGADO"}")
+            appendLine("Procesamiento: ${engineStatus.processingState.label} · confirmado=${engineStatus.processingConfirmed}")
+            appendLine("Ruta de audio: ${engineStatus.routeLabel} (${engineStatus.outputName ?: "no confirmada"})")
+            appendLine("Dispositivo seleccionado: ${engineStatus.selectedOutputDeviceName ?: engineStatus.selectedOutputDeviceId}")
+            appendLine("Dispositivo solicitado a Oboe: ${engineStatus.requestedOutputDeviceId}")
+            appendLine("Ruta prevista por Android: ${engineStatus.predictedOutputDeviceId ?: "no disponible por API pública"}")
+            appendLine("Dispositivo abierto por Oboe: ${engineStatus.openedOutputDeviceId ?: "no confirmado"}")
+            appendLine("Selección aplicada por Oboe: ${engineStatus.outputSelectionApplied}")
+            appendLine("Detalle de salida: ${engineStatus.outputSelectionMessage}")
+            appendLine("Estado de procesamiento: ${engineStatus.processingState.label}")
+            appendLine("Confirmación: ${engineStatus.confirmationNote}")
+            appendLine("Estado: ${engineStatus.stateDescription}")
             appendLine("Frecuencia de muestreo: ${engineStatus.sampleRateHz} Hz · ${engineStatus.channels} canales")
             appendLine("A/B Bypass: ${if (eqState.bypass) "ACTIVADO" else "Desactivado"}")
             appendLine("Ganancia de entrada (Preamp): ${eqState.preampDb} dB")
@@ -203,7 +213,7 @@ fun DiagnosticsScreen(
                     ) {
                         SectionTitle(
                             text = "Estado del Motor DSP",
-                            trailing = if (engineStatus.processingConfirmed) "CONFIRMADO" else if (engineStatus.running) "ACTIVO" else "INACTIVO"
+                            trailing = engineStatus.processingState.label
                         )
                     }
 
@@ -218,6 +228,22 @@ fun DiagnosticsScreen(
                         text = "${engineStatus.sampleRateHz} Hz · ${engineStatus.channels} canales · ${engineStatus.sessions.size} sesión(es) conectada(s)",
                         color = colors.textSecondary,
                         fontSize = 12.sp
+                    )
+                    Text(
+                        text = engineStatus.stateDescription,
+                        color = colors.textSecondary,
+                        fontSize = 12.sp
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Preferencia: ${engineStatus.selectedOutputDeviceName ?: engineStatus.selectedOutputDeviceId} · solicitado a Oboe: ${engineStatus.requestedOutputDeviceId} · ruta prevista por Android: ${engineStatus.predictedOutputDeviceId ?: "no expuesta"} · abierto por Oboe: ${engineStatus.openedOutputDeviceId ?: "no confirmado"}",
+                        color = colors.textSecondary,
+                        fontSize = 11.sp
+                    )
+                    Text(
+                        text = engineStatus.outputSelectionMessage,
+                        color = colors.textSecondary,
+                        fontSize = 11.sp
                     )
 
                     Spacer(modifier = Modifier.height(12.dp))

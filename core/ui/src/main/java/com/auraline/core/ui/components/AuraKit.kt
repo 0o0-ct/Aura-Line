@@ -1,9 +1,15 @@
 package com.auraline.core.ui.components
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.horizontalDrag
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,7 +52,10 @@ import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -226,6 +235,7 @@ fun AuraBandFader(
     onReset: () -> Unit,
     modifier: Modifier = Modifier,
     label: String = "Fader",
+    isSelected: Boolean = false,
     onSelect: () -> Unit = {},
     onLiveValue: (Float) -> Unit = {},
     onInteractionStart: () -> Unit = {},
@@ -236,8 +246,14 @@ fun AuraBandFader(
     val colors = AuraTheme.colors
     val haptic = hapticFeedback()
     val touchSlop = LocalViewConfiguration.current.touchSlop
-    val activeTrackBrush = remember(colors.accent) {
-        Brush.verticalGradient(listOf(colors.accent, colors.accent.copy(alpha = 0.45f)))
+    val activeTrackBrush = remember(colors.accent, colors.textSecondary, isSelected) {
+        if (isSelected) {
+            Brush.verticalGradient(listOf(colors.accent.copy(alpha = 0.78f), colors.accent))
+        } else {
+            Brush.verticalGradient(
+                listOf(colors.textSecondary.copy(alpha = 0.26f), colors.textSecondary.copy(alpha = 0.42f))
+            )
+        }
     }
     // Rango con captura viva: si el usuario cambia ±dB el gesto usa el rango nuevo sin recrearlo.
     val rangeStart = valueRange.start
@@ -381,24 +397,33 @@ fun AuraBandFader(
                 },
             contentAlignment = Alignment.Center
         ) {
-            // Un solo Canvas dibuja pista + relleno + línea de 0 dB + tirador con la MISMA
-            // altura medida (size.height). Tirador, relleno y 0 dB quedan siempre alineados (±1px).
+            // La cápsula define el recorrido y el relleno bipolar muestra el nivel actual.
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = size.width
                 val h = size.height
                 val centerY = h * 0.5f                                  // 0 dB exactamente en el centro
                 val thumbY = (h * (1f - normalized)).coerceIn(0f, h)    // mismo cálculo que el arrastre
-                val trackPx = 4.dp.toPx()
+                val trackPx = 24.dp.toPx().coerceAtMost(w - 4.dp.toPx())
                 val trackX = (w - trackPx) / 2f
+                val trackCorner = CornerRadius(trackPx / 2f)
 
-                // Pista de fondo
+                if (isSelected) {
+                    val glowPadding = 3.dp.toPx()
+                    drawRoundRect(
+                        color = colors.accent.copy(alpha = 0.12f),
+                        topLeft = Offset(trackX - glowPadding, 0f),
+                        size = Size(trackPx + glowPadding * 2f, h),
+                        cornerRadius = CornerRadius((trackPx + glowPadding * 2f) / 2f)
+                    )
+                }
+
                 drawRoundRect(
                     color = colors.neumorphicCavity,
                     topLeft = Offset(trackX, 0f),
                     size = Size(trackPx, h),
-                    cornerRadius = CornerRadius(trackPx / 2f)
+                    cornerRadius = trackCorner
                 )
-                // Relleno desde el centro (0 dB) hasta el tirador, mismo extremo que el tirador
+
                 val fillTop = kotlin.math.min(centerY, thumbY)
                 val fillBottom = kotlin.math.max(centerY, thumbY)
                 if (fillBottom - fillTop > 0.5f) {
@@ -406,39 +431,46 @@ fun AuraBandFader(
                         brush = activeTrackBrush,
                         topLeft = Offset(trackX, fillTop),
                         size = Size(trackPx, fillBottom - fillTop),
-                        cornerRadius = CornerRadius(trackPx / 2f)
+                        cornerRadius = trackCorner
                     )
                 }
-                // Marca de 0 dB en la línea central
-                drawLine(
-                    color = colors.textSecondary.copy(alpha = 0.6f),
-                    start = Offset(0f, centerY),
-                    end = Offset(w, centerY),
-                    strokeWidth = 1.dp.toPx()
-                )
-                // Tirador (mismo lienzo, misma altura medida)
-                val thumbW = 36.dp.toPx()
-                val thumbH = 12.dp.toPx()
-                val thumbTop = (thumbY - thumbH / 2f).coerceIn(0f, (h - thumbH).coerceAtLeast(0f))
                 drawRoundRect(
-                    color = colors.surfaceElevated,
-                    topLeft = Offset((w - thumbW) / 2f, thumbTop),
-                    size = Size(thumbW, thumbH),
-                    cornerRadius = CornerRadius(2.dp.toPx())
-                )
-                drawRoundRect(
-                    color = colors.outline,
-                    topLeft = Offset((w - thumbW) / 2f, thumbTop),
-                    size = Size(thumbW, thumbH),
-                    cornerRadius = CornerRadius(2.dp.toPx()),
+                    color = if (isSelected) colors.accent.copy(alpha = 0.9f) else colors.outline.copy(alpha = 0.28f),
+                    topLeft = Offset(trackX, 0f),
+                    size = Size(trackPx, h),
+                    cornerRadius = trackCorner,
                     style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx())
                 )
-                // marca central del tirador
                 drawLine(
-                    color = colors.textPrimary,
-                    start = Offset(w / 2f, thumbTop + 2.dp.toPx()),
-                    end = Offset(w / 2f, thumbTop + thumbH - 2.dp.toPx()),
-                    strokeWidth = 2.dp.toPx()
+                    color = if (isSelected) colors.accent.copy(alpha = 0.85f) else colors.textSecondary.copy(alpha = 0.58f),
+                    start = Offset(trackX + 4.dp.toPx(), centerY),
+                    end = Offset(trackX + trackPx - 4.dp.toPx(), centerY),
+                    strokeWidth = 1.dp.toPx()
+                )
+
+                val thumbHeight = 16.dp.toPx()
+                val thumbWidth = (trackPx + 6.dp.toPx()).coerceAtMost(w)
+                val thumbTop = (thumbY - thumbHeight / 2f).coerceIn(0f, h - thumbHeight)
+                val thumbX = (w - thumbWidth) / 2f
+                val thumbCorner = CornerRadius(thumbHeight / 2f)
+                drawRoundRect(
+                    color = if (isSelected) colors.accent else colors.surfaceElevated,
+                    topLeft = Offset(thumbX, thumbTop),
+                    size = Size(thumbWidth, thumbHeight),
+                    cornerRadius = thumbCorner
+                )
+                drawRoundRect(
+                    color = if (isSelected) colors.onAccent.copy(alpha = 0.85f) else colors.outline.copy(alpha = 0.65f),
+                    topLeft = Offset(thumbX, thumbTop),
+                    size = Size(thumbWidth, thumbHeight),
+                    cornerRadius = thumbCorner,
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx())
+                )
+                drawLine(
+                    color = if (isSelected) colors.onAccent else colors.textSecondary,
+                    start = Offset(thumbX + thumbWidth * 0.38f, thumbY),
+                    end = Offset(thumbX + thumbWidth * 0.62f, thumbY),
+                    strokeWidth = 1.5.dp.toPx()
                 )
             }
         }
@@ -618,6 +650,98 @@ fun AuraSlider(
                 stateDescription = "%.1f".format(value)
             }
     )
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun AuraFilledSlider(
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    label: String = "",
+    onValueChangeFinished: () -> Unit = {}
+) {
+    val colors = AuraTheme.colors
+    val currentRange by rememberUpdatedState(valueRange)
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
+    val currentOnValueChangeFinished by rememberUpdatedState(onValueChangeFinished)
+    val rangeSpan = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
+    val fraction = ((value - valueRange.start) / rangeSpan).coerceIn(0f, 1f)
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(40.dp)
+            .semantics {
+                contentDescription = label
+                stateDescription = "%.1f".format(value)
+                progressBarRangeInfo = ProgressBarRangeInfo(value, valueRange)
+                setProgress { target ->
+                    if (!enabled) {
+                        false
+                    } else {
+                        currentOnValueChange(target.coerceIn(currentRange.start, currentRange.endInclusive))
+                        currentOnValueChangeFinished()
+                        true
+                    }
+                }
+            }
+            .pointerInput(enabled, valueRange) {
+                if (!enabled) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val sliderWidth = size.width.toFloat().coerceAtLeast(1f)
+
+                    fun emitAt(positionX: Float) {
+                        val progress = (positionX / sliderWidth).coerceIn(0f, 1f)
+                        val range = currentRange
+                        currentOnValueChange(range.start + progress * (range.endInclusive - range.start))
+                    }
+
+                    val dragStart = awaitHorizontalTouchSlopOrCancellation(down.id) { change, _ ->
+                        change.consume()
+                    }
+                    if (dragStart == null) {
+                        val up = waitForUpOrCancellation()
+                        if (up != null) {
+                            emitAt(up.position.x)
+                            currentOnValueChangeFinished()
+                        }
+                    } else {
+                        emitAt(dragStart.position.x)
+                        horizontalDrag(dragStart.id) { change ->
+                            change.consume()
+                            emitAt(change.position.x)
+                        }
+                        currentOnValueChangeFinished()
+                    }
+                }
+            },
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val trackHeight = 14.dp.toPx()
+            val trackTop = (size.height - trackHeight) / 2f
+            val trackCorner = CornerRadius(trackHeight / 2f)
+            drawRoundRect(
+                color = if (enabled) colors.neumorphicCavity else colors.textSecondary.copy(alpha = 0.35f),
+                topLeft = Offset(0f, trackTop),
+                size = Size(size.width, trackHeight),
+                cornerRadius = trackCorner
+            )
+            val filledWidth = size.width * fraction
+            if (filledWidth > 0f) {
+                drawRoundRect(
+                    color = if (enabled) colors.accent else colors.textSecondary,
+                    topLeft = Offset(0f, trackTop),
+                    size = Size(filledWidth, trackHeight),
+                    cornerRadius = trackCorner
+                )
+            }
+        }
+    }
 }
 
 @Composable

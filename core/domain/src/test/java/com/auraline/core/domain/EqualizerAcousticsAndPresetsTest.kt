@@ -63,6 +63,48 @@ class EqualizerAcousticsAndPresetsTest {
     }
 
     @Test
+    fun testGenrePresetLibraryHasBroadCoverageAndUniqueNames() {
+        val genrePresets = FactoryPresets.filter { it.category == PresetCategory.GENRES }
+        val presetNames = FactoryPresets.map { it.name }
+
+        assertTrue("La biblioteca debe incluir al menos 40 perfiles musicales", genrePresets.size >= 40)
+        assertEquals("Los nombres de presets deben ser únicos", presetNames.size, presetNames.toSet().size)
+        assertTrue(genrePresets.all { it.gains.isNotEmpty() })
+    }
+
+    @Test
+    fun testApplyingFactoryPresetActivatesEqualizerAndClearsBypass() {
+        val state = EqualizerState(
+            bands = generateEqualizerBands(25).map { it.copy(enabled = false) },
+            modules = ModuleState(equalizer = false),
+            bypass = true
+        )
+
+        val applied = state.withFactoryPreset(FactoryPresets.first { it.name == "Pop" })
+
+        assertEquals(false, applied.bypass)
+        assertEquals(true, applied.modules.equalizer)
+        assertTrue(applied.bands.all { it.enabled })
+        assertTrue(applied.bands.any { it.gainDb != 0f })
+        assertTrue(FrequencyResponse.effectiveBandGains(applied, applied.bands).any { it > 0f })
+        assertEquals(state.motorEnabled, applied.motorEnabled)
+    }
+
+    @Test
+    fun testFactoryPresetsAddWarmBalanceWithoutChangingFlatPreset() {
+        val bands = generateEqualizerBands(25)
+        val state = EqualizerState(bands = bands)
+
+        val pop = state.withFactoryPreset(FactoryPresets.first { it.name == "Pop" })
+        val bassGain = pop.bands.minBy { kotlin.math.abs(it.frequencyHz - 60f) }.gainDb
+        val trebleGain = pop.bands.minBy { kotlin.math.abs(it.frequencyHz - 12000f) }.gainDb
+        val flat = state.withFactoryPreset(FactoryPresets.first { it.name == "Plano" })
+
+        assertTrue("Los presets deben dar más cuerpo que brillo extremo", bassGain - trebleGain >= 5f)
+        assertTrue("Plano debe conservar todas sus bandas neutras", flat.bands.all { it.gainDb == 0f })
+    }
+
+    @Test
     fun testLowFrequencySourcesCountAndMetadata() {
         assertEquals(15, LowFrequencySources.size)
 

@@ -52,4 +52,28 @@ class AudioOutputDeviceTest {
         // La preferencia guardada sigue siendo 10; el llamador debe conservarla.
         assertEquals(10, selectedId)
     }
+
+    @Test
+    fun disconnectedSelectionDoesNotClaimAnAndroidPredictionOrOpenedRoute() {
+        val connected = listOf(speaker, usb)
+        val selectedId = 99
+        val selected = resolveSelectedOutputDevice(connected, selectedId)
+        val oboe = OboeOutputStatus(requestedDeviceId = selectedId, openedDeviceId = null, streamStarted = false)
+        val status = EngineStatus(
+            selectedOutputDeviceId = selectedId,
+            connectedOutputDeviceIds = connected.map { it.id },
+            requestedOutputDeviceId = oboe.requestedDeviceId,
+            predictedOutputDeviceId = null,
+            openedOutputDeviceId = oboe.openedDeviceId,
+            outputRouteConfirmed = oboe.routeConfirmed,
+            outputSelectionApplied = oboe.selectionApplied
+        )
+
+        assertNull(selected)
+        assertEquals(listOf(1, 20), status.connectedOutputDeviceIds)
+        assertNull(status.predictedOutputDeviceId)
+        assertNull(status.openedOutputDeviceId)
+        assertFalse(status.outputSelectionApplied)
+        assertFalse(status.outputRouteConfirmed)
+    }
 }

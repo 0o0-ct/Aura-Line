@@ -1,6 +1,6 @@
 package com.auraline.core.domain
 
-/** Salida de audio activa en el dispositivo. */
+/** Ruta reportada por el stream Oboe de AuraLine, o estimación de la preferencia del usuario. */
 enum class AudioRoute(val label: String) {
     SPEAKER("Altavoz"),
     WIRED_HEADSET("Auriculares con cable"),
@@ -8,6 +8,10 @@ enum class AudioRoute(val label: String) {
     USB("USB"),
     UNKNOWN("Salida desconocida")
 }
+
+/** Si no se conoce el tipo de salida, se reserva el margen más conservador para audio digital. */
+fun AudioRoute.requiresBluetoothHeadroom(): Boolean =
+    this == AudioRoute.BLUETOOTH || this == AudioRoute.UNKNOWN
 
 /** Una etapa del procesamiento, con su estado real (no simulado). */
 data class EffectStage(
@@ -23,11 +27,37 @@ data class AudioSession(
     val global: Boolean
 )
 
+/** Resultado observable de la apertura del stream de salida de Oboe. */
+data class OboeOutputStatus(
+    val requestedDeviceId: Int = 0,
+    val openedDeviceId: Int? = null,
+    val streamStarted: Boolean = false
+) {
+    val selectionApplied: Boolean
+        get() = routeConfirmed && (requestedDeviceId == 0 || openedDeviceId == requestedDeviceId)
+
+    val routeConfirmed: Boolean
+        get() = streamStarted && (openedDeviceId ?: 0) > 0
+}
+
+/** Solo confirma procesamiento si el reproductor activo y el efecto comparten sesión verificable. */
+internal fun isExternalProcessingConfirmed(
+    effectSessionId: Int,
+    playbackSessionId: Int?,
+    playbackIsActive: Boolean,
+    effectCreated: Boolean,
+    effectEnabled: Boolean,
+    effectHasControl: Boolean
+): Boolean =
+    effectSessionId > 0 && playbackSessionId == effectSessionId && playbackIsActive &&
+        effectCreated && effectEnabled && effectHasControl
+
 /** Estados del procesamiento de audio (veraces, sin simulación). */
 enum class AudioProcessingState(val label: String) {
     PROCESSING_AUDIO("PROCESANDO AUDIO"),
-    /** La sesión está enganchada y bajo control, pero no hay reproducción media activa. */
-    SESSION_CONTROLLED("SESIÓN CONTROLADA, SIN REPRODUCCIÓN"),
+    /** La sesión está enganchada, pero la reproducción correspondiente no puede confirmarse. */
+    SESSION_CONTROLLED("SESIÓN CONTROLADA, PROCESAMIENTO NO CONFIRMADO"),
+    SESSION_DETECTED_UNVERIFIED("SESIÓN DETECTADA, CONTROL NO VERIFICADO"),
     AVAILABLE_NO_SESSION("DISPONIBLE, SIN SESIÓN"),
     LIMITED_COMPATIBILITY("COMPATIBILIDAD LIMITADA"),
     CAPTURE_AUTHORIZED("CAPTURA AUTORIZADA"),
@@ -40,30 +70,37 @@ enum class AudioProcessingState(val label: String) {
  *
  * Importante: `effectCreated`, `effectEnabled` y `effectHasControl` describen el objeto
  * AudioEffect. No son prueba de que la señal de un reproductor externo esté pasando por él.
- * `processingConfirmed` sólo se activa cuando hay una sesión de reproductor con control y,
- * además, el sistema reporta reproducción media activa. Incluso entonces es una confirmación
- * por API (sesión + efecto + playback), nunca una verificación acústica.
+ * `processingConfirmed` sólo se activa si una API pública vincula el ID de sesión del reproductor
+ * activo con el ID del efecto. `AudioPlaybackConfiguration` no expone ese ID, así que detectar
+ * una sesión y un playback por separado no basta para confirmarlo.
  */
 data class EngineStatus(
     val running: Boolean = false,
     val globalScope: Boolean = false,
     val route: AudioRoute = AudioRoute.UNKNOWN,
     val sampleRateHz: Int = 0,
-    /** Nombre del dispositivo de salida cuando el sistema lo expone (BT/USB). */
+    /** Nombre del dispositivo abierto por Oboe cuando se pudo resolver su ID. */
     val outputName: String? = null,
     val channels: Int = 2,
     val stages: List<EffectStage> = emptyList(),
     val sessions: List<AudioSession> = emptyList(),
     val processingState: AudioProcessingState = AudioProcessingState.AVAILABLE_NO_SESSION,
     val stateDescription: String = "",
+    /** Solo se informa si se pudo asociar públicamente el reproductor activo con la sesión. */
     val activePackageName: String? = null,
     val lastError: String? = null,
-    /** La ruta se obtuvo de un reproductor activo; si es false es una estimación. */
+    /** La ruta corresponde al ID de dispositivo que el stream Oboe abrió; si no, es estimada. */
     val outputRouteConfirmed: Boolean = false,
     val activeOutputDeviceId: Int? = null,
     val selectedOutputDeviceId: Int = 0,
     val selectedOutputDeviceName: String? = null,
-    val outputSelectionApplied: Boolean = true,
+    val connectedOutputDeviceIds: List<Int> = emptyList(),
+    /** ID que NativeEngine/Oboe recibió del estado seleccionado en preferencias. */
+    val requestedOutputDeviceId: Int = 0,
+    /** Nulo: Android no expone una predicción pública fiable de la ruta multimedia previa a abrir. */
+    val predictedOutputDeviceId: Int? = null,
+    val openedOutputDeviceId: Int? = null,
+    val outputSelectionApplied: Boolean = false,
     val outputSelectionMessage: String = "",
     /** Ciclo de vida explícito del efecto, separado de la señal de audio. */
     val effectCreated: Boolean = false,
@@ -76,9 +113,13 @@ data class EngineStatus(
 ) {
     val activeStages: Int get() = stages.count { it.active }
 
-    /** Etiqueta honesta: no presenta una ruta estimada como si fuera la activa. */
+    /** Etiqueta honesta: no presenta una ruta estimada como si Oboe la hubiera abierto. */
     val routeLabel: String
-        get() = if (outputRouteConfirmed) route.label else "${route.label} (estimada)"
+        get() = when {
+            !outputRouteConfirmed -> "${route.label} (preferencia estimada)"
+            route == AudioRoute.UNKNOWN -> "${route.label} (ID de Oboe confirmado)"
+            else -> route.label
+        }
 }
 
 /** Resultado de la comprobación acústica con el micrófono. */

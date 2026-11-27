@@ -3,9 +3,8 @@ package com.auraline.core.domain
 /**
  * Salida física que el sistema declara como conectada.
  *
- * `isActiveRoute` sólo se marca cuando el motor puede confirmarla a partir de una
- * reproducción activa. Que un dispositivo esté conectado (por ejemplo, unos auriculares
- * Bluetooth) no significa que el audio actual esté saliendo por él.
+ * `isActiveRoute` sólo se marca cuando el stream Oboe de AuraLine devuelve el mismo ID
+ * mediante `AudioStream.getDeviceId()`. Que un dispositivo esté conectado no basta.
  */
 data class AudioOutputDevice(
     val id: Int,
@@ -52,8 +51,8 @@ fun resolveSelectedOutputDevice(
 }
 
 /**
- * Salida que debe usar el motor propio cuando la selección guardada no está disponible.
- * Prefiere el altavoz integrado y, si no existe, la primera salida conectada.
+ * Preferencia determinista para consumidores que necesiten elegir una salida conectada.
+ * No predice la salida multimedia predeterminada de Android ni confirma una ruta abierta.
  */
 fun resolveOutputFallback(devices: List<AudioOutputDevice>): AudioOutputDevice? =
     devices.firstOrNull { it.route == AudioRoute.SPEAKER }

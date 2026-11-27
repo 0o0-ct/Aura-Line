@@ -6,32 +6,45 @@ import kotlin.math.log10
 import kotlin.math.pow
 
 /**
- * Calculador de respuesta en frecuencia compuesta para la interfaz de usuario.
+ * Calculador de la curva del ecualizador gráfico para la interfaz de usuario.
  *
- * Combina en una única función pura y testable la respuesta real producida por el
- * motor: Preamp (menos headroom automático), las bandas del ecualizador gráfico (peaking con su Q),
- * controles de tono (sub-bajo, graves, medios, agudos y paramétrico), y filtros auxiliares (HPF, LPF, Low/High Shelf).
+ * La curva incluye las bandas gráficas, los filtros auxiliares y el headroom automático
+ * derivado de esos ajustes. El preamp manual y los controles rápidos de tono son ajustes
+ * independientes y no alteran esta gráfica, aunque siguen aplicándose al audio.
  */
 object CompositeResponseCalculator {
 
     /**
-     * Calcula la ganancia compuesta en dB para una frecuencia dada en Hz.
+     * Calcula la ganancia representada por la curva gráfica para una frecuencia dada en Hz.
      */
     fun calculateResponseDb(
         state: EqualizerState,
         frequencyHz: Float,
         sampleRateHz: Float = 48_000f,
-        isBluetooth: Boolean = false
+        isBluetooth: Boolean = false,
+        responseModel: FrequencyResponse.ResponseModel = FrequencyResponse.ResponseModel.ANDROID_DYNAMICS_PROCESSING
     ): Float {
         if (state.bypass) return 0f
 
-        val gains = FrequencyResponse.effectiveBandGains(state, state.bands)
-        val flatDb = FrequencyResponse.flatGainDb(state, gains, isBluetooth)
+        val graphState = state.copy(
+            preampDb = 0f,
+            tone = state.tone.copy(
+                subDb = 0f,
+                bassDb = 0f,
+                midDb = 0f,
+                trebleDb = 0f,
+                bands = emptyList()
+            )
+        )
+        val activeBands = FrequencyResponse.activeBands(graphState, graphState.bands)
+        val gains = FrequencyResponse.effectiveBandGains(graphState, activeBands)
+        val flatDb = FrequencyResponse.flatGainDb(graphState, gains, isBluetooth)
         val snapshot = FrequencyResponse.Snapshot(
-            bands = state.bands,
+            bands = activeBands,
             gainsDb = gains,
             flatDb = flatDb,
-            sampleRateHz = if (sampleRateHz > 1000f) sampleRateHz else 48_000f
+            sampleRateHz = if (sampleRateHz > 1000f) sampleRateHz else 48_000f,
+            responseModel = responseModel
         )
         return snapshot.gainAt(frequencyHz)
     }
@@ -45,7 +58,8 @@ object CompositeResponseCalculator {
         minHz: Float = 20f,
         maxHz: Float = 20_000f,
         sampleRateHz: Float = 48_000f,
-        isBluetooth: Boolean = false
+        isBluetooth: Boolean = false,
+        responseModel: FrequencyResponse.ResponseModel = FrequencyResponse.ResponseModel.ANDROID_DYNAMICS_PROCESSING
     ): List<Pair<Float, Float>> {
         val minLog = log10(minHz)
         val maxLog = log10(maxHz)
@@ -54,7 +68,7 @@ object CompositeResponseCalculator {
         return List(numPoints) { i ->
             val logFreq = minLog + i * step
             val freq = 10.0.pow(logFreq.toDouble()).toFloat()
-            val db = calculateResponseDb(state, freq, sampleRateHz, isBluetooth)
+            val db = calculateResponseDb(state, freq, sampleRateHz, isBluetooth, responseModel)
             freq to db
         }
     }

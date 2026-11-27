@@ -251,6 +251,256 @@ val FactoryPresets: List<FactoryPreset> = listOf(
         contentType = "Sintetizadores atmosféricos y paisaje sonoro",
         tonalCurveSummary = "Sub +7 dB, brillo ambiental +8 dB"
     ),
+    FactoryPreset(
+        name = "Pop latino",
+        hint = "Ritmo redondo y voz latina al frente",
+        gains = mapOf(60f to 3f, 120f to 2.5f, 250f to 1f, 1000f to 0.5f, 3000f to 2.5f, 7000f to 2f, 12000f to 1.5f),
+        category = PresetCategory.GENRES,
+        description = "Da cuerpo a la base y presencia a la voz sin exagerar los graves ni las eses.",
+        recommendedUse = "Pop latino, baladas pop y música latina contemporánea.",
+        contentType = "Voz principal, bajo y percusión pop",
+        tonalCurveSummary = "Cuerpo +3 dB, presencia vocal +2.5 dB"
+    ),
+    FactoryPreset(
+        name = "K-pop",
+        hint = "Producción pulida con voces claras y percusión definida",
+        gains = mapOf(60f to 2.5f, 120f to 2f, 300f to -1f, 1000f to 0.5f, 3000f to 2.5f, 8000f to 2.5f, 12000f to 2f),
+        category = PresetCategory.GENRES,
+        description = "Limpia un poco los medios bajos y aporta definición a voces, sintetizadores y percusión.",
+        recommendedUse = "K-pop y producciones pop densas.",
+        contentType = "Voces en capas, sintetizadores y batería",
+        tonalCurveSummary = "Medios bajos -1 dB, presencia y aire +2.5 dB"
+    ),
+    FactoryPreset(
+        name = "Indie pop",
+        hint = "Voces íntimas, instrumentos cálidos y brillo ligero",
+        gains = mapOf(80f to 2f, 200f to 1f, 400f to -1f, 1200f to 0.5f, 3000f to 2f, 8000f to 1.5f, 12000f to 1f),
+        category = PresetCategory.GENRES,
+        description = "Conserva el carácter de la mezcla y separa suavemente la voz de los medios bajos.",
+        recommendedUse = "Indie pop, bedroom pop y pop alternativo.",
+        contentType = "Voces cercanas, guitarras y teclados",
+        tonalCurveSummary = "Medios bajos -1 dB, presencia +2 dB"
+    ),
+    FactoryPreset(
+        name = "Rock alternativo",
+        hint = "Guitarras con cuerpo y voz presente",
+        gains = mapOf(60f to 2.5f, 120f to 2f, 250f to -1f, 800f to 0.5f, 2500f to 2.5f, 6000f to 2f, 10000f to 1f),
+        category = PresetCategory.GENRES,
+        description = "Da pegada a la batería y definición a las guitarras, evitando que la mezcla se vuelva opaca.",
+        recommendedUse = "Rock alternativo, grunge y britpop.",
+        contentType = "Guitarras eléctricas, batería y voz",
+        tonalCurveSummary = "Pegada +2.5 dB, presencia +2.5 dB"
+    ),
+    FactoryPreset(
+        name = "Indie rock",
+        hint = "Textura de guitarras y batería natural",
+        gains = mapOf(80f to 2f, 160f to 1.5f, 300f to -1f, 1000f to 0.5f, 2500f to 2f, 5000f to 1.5f, 10000f to 1f),
+        category = PresetCategory.GENRES,
+        description = "Añade contorno a guitarras y batería mientras mantiene medios naturales para las voces.",
+        recommendedUse = "Indie rock, garage rock y rock de guitarras.",
+        contentType = "Guitarras, bajo y batería acústica",
+        tonalCurveSummary = "Medios bajos -1 dB, ataque +2 dB"
+    ),
+    FactoryPreset(
+        name = "Hard rock",
+        hint = "Pegada firme y guitarras con presencia",
+        gains = mapOf(60f to 3.5f, 120f to 3f, 250f to 0.5f, 1000f to 1f, 2500f to 3f, 5000f to 2.5f, 10000f to 1.5f),
+        category = PresetCategory.GENRES,
+        description = "Refuerza el golpe del bombo y el ataque de las guitarras sin hundir la voz en la mezcla.",
+        recommendedUse = "Hard rock, arena rock y clásicos de guitarras potentes.",
+        contentType = "Bombo, bajo y guitarras eléctricas",
+        tonalCurveSummary = "Graves +3.5 dB, ataque +3 dB"
+    ),
+    FactoryPreset(
+        name = "Punk rock",
+        hint = "Medios directos, bajo definido y ataque rápido",
+        gains = mapOf(60f to 2.5f, 120f to 2f, 250f to -0.5f, 1000f to 1f, 2500f to 2.5f, 5000f to 2f, 9000f to 1f),
+        category = PresetCategory.GENRES,
+        description = "Mantiene las guitarras y voces al frente con graves controlados para mezclas rápidas y densas.",
+        recommendedUse = "Punk rock, pop punk y skate punk.",
+        contentType = "Guitarras con distorsión y batería rápida",
+        tonalCurveSummary = "Medios bajos -0.5 dB, medios altos +2.5 dB"
+    ),
+    FactoryPreset(
+        name = "Metal progresivo",
+        hint = "Separación de guitarras y precisión en el doble bombo",
+        gains = mapOf(50f to 2.5f, 100f to 2f, 250f to -1.5f, 800f to 0.5f, 2000f to 2f, 4500f to 2.5f, 9000f to 1.5f),
+        category = PresetCategory.GENRES,
+        description = "Controla la zona turbia de guitarras graves y realza articulación y ataque sin una curva extrema.",
+        recommendedUse = "Metal progresivo, djent y metal técnico.",
+        contentType = "Guitarras graves, bajo y doble bombo",
+        tonalCurveSummary = "Medios bajos -1.5 dB, ataque +2.5 dB"
+    ),
+    FactoryPreset(
+        name = "Hip-hop clásico",
+        hint = "Bombo con peso, caja presente y voz inteligible",
+        gains = mapOf(60f to 3f, 120f to 2.5f, 250f to 0.5f, 1000f to 1f, 3000f to 2.5f, 6000f to 1.5f, 10000f to 1f),
+        category = PresetCategory.GENRES,
+        description = "Equilibra el golpe de las bases y la claridad del rap, sin sumar demasiado subgrave.",
+        recommendedUse = "Hip-hop de la vieja escuela, boom bap y rap clásico.",
+        contentType = "Bombo muestreado, caja y voz rap",
+        tonalCurveSummary = "Graves +3 dB, presencia vocal +2.5 dB"
+    ),
+    FactoryPreset(
+        name = "Drill",
+        hint = "Subgrave controlado y consonantes del rap definidas",
+        gains = mapOf(45f to 3f, 90f to 2.5f, 250f to -0.5f, 1000f to 0.5f, 3000f to 2f, 7000f to 2.5f, 12000f to 1.5f),
+        category = PresetCategory.GENRES,
+        description = "Da presencia a los 808 y a la voz con un realce moderado para preservar margen y claridad.",
+        recommendedUse = "Drill británico, neoyorquino y variantes de trap oscuro.",
+        contentType = "808, hi-hats y voz rap",
+        tonalCurveSummary = "Subgrave +3 dB, definición +2.5 dB"
+    ),
+    FactoryPreset(
+        name = "Phonk",
+        hint = "Bajo saturado con medios y percusión legibles",
+        gains = mapOf(50f to 2.5f, 100f to 2f, 250f to 0.5f, 800f to 0f, 2000f to 1.5f, 5000f to 2f, 10000f to 1f),
+        category = PresetCategory.GENRES,
+        description = "Refuerza la base grave y recupera detalle de la percusión sin añadir dureza excesiva.",
+        recommendedUse = "Phonk, drift phonk y rap lo-fi.",
+        contentType = "Bajos distorsionados y percusión sampleada",
+        tonalCurveSummary = "Graves +2.5 dB, presencia +2 dB"
+    ),
+    FactoryPreset(
+        name = "R&B / Soul",
+        hint = "Voz suave al frente y graves cálidos",
+        gains = mapOf(60f to 2.5f, 120f to 1.5f, 250f to 0f, 1000f to 0.5f, 3000f to 1.5f, 7000f to 2f, 12000f to 1f),
+        category = PresetCategory.GENRES,
+        description = "Aporta cuerpo al bajo y aire a la voz sin perder el tono suave de la producción.",
+        recommendedUse = "R&B, neo-soul y soul contemporáneo.",
+        contentType = "Voz, bajo y teclados eléctricos",
+        tonalCurveSummary = "Graves +2.5 dB, aire +2 dB"
+    ),
+    FactoryPreset(
+        name = "Funk",
+        hint = "Bajo definido, guitarra rítmica y metales vivos",
+        gains = mapOf(60f to 2.5f, 120f to 2f, 300f to 0.5f, 800f to 0.5f, 2000f to 1.5f, 5000f to 2f, 9000f to 1.5f),
+        category = PresetCategory.GENRES,
+        description = "Resalta el pulso del bajo y el chasquido de la guitarra sin tapar la sección de vientos.",
+        recommendedUse = "Funk clásico, funk-rock y disco-funk.",
+        contentType = "Bajo eléctrico, guitarra rítmica y metales",
+        tonalCurveSummary = "Ritmo grave +2.5 dB, ataque +2 dB"
+    ),
+    FactoryPreset(
+        name = "Reggae",
+        hint = "Bajo profundo y guitarra a contratiempo clara",
+        gains = mapOf(60f to 2.5f, 120f to 2f, 250f to 1f, 500f to 0f, 1500f to 0.5f, 3500f to 1.5f, 8000f to 1f),
+        category = PresetCategory.GENRES,
+        description = "Mantiene el bajo cálido y da definición al skank de guitarra y teclado.",
+        recommendedUse = "Reggae roots, dub ligero y reggae clásico.",
+        contentType = "Bajo, guitarra a contratiempo y órgano",
+        tonalCurveSummary = "Bajo +2.5 dB, ataque rítmico +1.5 dB"
+    ),
+    FactoryPreset(
+        name = "Dancehall",
+        hint = "Ritmo grave con voz y percusión nítidas",
+        gains = mapOf(60f to 3f, 120f to 2.5f, 250f to 0.5f, 1000f to 0.5f, 3000f to 2f, 7000f to 2f, 12000f to 1.5f),
+        category = PresetCategory.GENRES,
+        description = "Equilibra el peso del riddim con inteligibilidad vocal y detalle de percusión.",
+        recommendedUse = "Dancehall y reggae moderno de producción digital.",
+        contentType = "Riddim, voz y percusión electrónica",
+        tonalCurveSummary = "Graves +3 dB, voz y percusión +2 dB"
+    ),
+    FactoryPreset(
+        name = "Cumbia",
+        hint = "Bajo y percusión cálidos con acordeón articulado",
+        gains = mapOf(60f to 2.5f, 120f to 2.5f, 250f to 1f, 500f to -0.5f, 1500f to 1f, 3500f to 2f, 7000f to 1.5f),
+        category = PresetCategory.GENRES,
+        description = "Da cuerpo al bajo y despeja ligeramente los medios bajos para percusión y melodías.",
+        recommendedUse = "Cumbia tradicional, sonidera y cumbia digital.",
+        contentType = "Bajo, percusión y acordeón/teclados",
+        tonalCurveSummary = "Graves +2.5 dB, medios bajos -0.5 dB"
+    ),
+    FactoryPreset(
+        name = "Merengue",
+        hint = "Tambora y güira rápidas con metales claros",
+        gains = mapOf(60f to 2f, 140f to 2f, 300f to 0.5f, 1000f to 0.5f, 3000f to 2.5f, 6000f to 2f, 10000f to 1.5f),
+        category = PresetCategory.GENRES,
+        description = "Mejora el contorno de la tambora y la güira, dejando espacio a voces y metales.",
+        recommendedUse = "Merengue tradicional, típico y de orquesta.",
+        contentType = "Tambora, güira, bajo y metales",
+        tonalCurveSummary = "Ritmo +2 dB, presencia de metales +2.5 dB"
+    ),
+    FactoryPreset(
+        name = "Banda sinaloense",
+        hint = "Tuba con cuerpo y metales definidos",
+        gains = mapOf(60f to 1.5f, 120f to 2f, 250f to 0.5f, 800f to 0.5f, 2000f to 1.5f, 4000f to 2.5f, 8000f to 1.5f),
+        category = PresetCategory.GENRES,
+        description = "Aporta presencia a metales y voz sin exagerar la zona grave de la tuba.",
+        recommendedUse = "Banda sinaloense y regional mexicano de metales.",
+        contentType = "Tuba, tambora, metales y voz",
+        tonalCurveSummary = "Cuerpo +2 dB, metales +2.5 dB"
+    ),
+    FactoryPreset(
+        name = "Norteño",
+        hint = "Bajo sexto con cuerpo y acordeón claro",
+        gains = mapOf(80f to 2f, 160f to 1.5f, 400f to 0.5f, 1200f to 1.5f, 3000f to 2f, 6000f to 1.5f, 10000f to 1f),
+        category = PresetCategory.GENRES,
+        description = "Refuerza la base de bajo sexto y define el acordeón sin endurecer sus agudos.",
+        recommendedUse = "Norteño, conjunto y música regional acústica.",
+        contentType = "Acordeón, bajo sexto y voz",
+        tonalCurveSummary = "Cuerpo +2 dB, acordeón +2 dB"
+    ),
+    FactoryPreset(
+        name = "Corridos tumbados",
+        hint = "Guitarras y voz acústica con bajo moderno controlado",
+        gains = mapOf(50f to 2.5f, 100f to 2f, 250f to -0.5f, 1000f to 0.5f, 2500f to 1.5f, 5000f to 2f, 10000f to 1.5f),
+        category = PresetCategory.GENRES,
+        description = "Equilibra requintos y voz con el subgrave de la producción moderna, evitando medios turbios.",
+        recommendedUse = "Corridos tumbados y regional mexicano urbano.",
+        contentType = "Requinto, voz y bajo electrónico",
+        tonalCurveSummary = "Subgrave +2.5 dB, medios bajos -0.5 dB"
+    ),
+    FactoryPreset(
+        name = "Country",
+        hint = "Voz natural, guitarras acústicas y caja definida",
+        gains = mapOf(80f to 1.5f, 160f to 1f, 400f to 0f, 1500f to 1f, 3000f to 2f, 6000f to 1.5f, 10000f to 1f),
+        category = PresetCategory.GENRES,
+        description = "Mantiene un balance orgánico y da un poco de articulación a cuerdas y voz.",
+        recommendedUse = "Country, americana y bluegrass moderno.",
+        contentType = "Voz, guitarras y batería",
+        tonalCurveSummary = "Cuerpo +1.5 dB, articulación +2 dB"
+    ),
+    FactoryPreset(
+        name = "Drum & Bass",
+        hint = "Línea de bajo rápida y percusión precisa",
+        gains = mapOf(50f to 3f, 100f to 2f, 250f to -0.5f, 800f to 0f, 2500f to 1.5f, 6000f to 2f, 11000f to 1.5f),
+        category = PresetCategory.GENRES,
+        description = "Da soporte al bajo sin acumular medios bajos y conserva el ataque de breaks y hi-hats.",
+        recommendedUse = "Drum & bass, jungle y liquid DnB.",
+        contentType = "Subgrave, breaks y percusión rápida",
+        tonalCurveSummary = "Subgrave +3 dB, ataque +2 dB"
+    ),
+    FactoryPreset(
+        name = "Trance",
+        hint = "Capas amplias y bombo firme con agudos suaves",
+        gains = mapOf(50f to 2f, 100f to 1.5f, 250f to 0f, 1000f to 0.5f, 3000f to 2f, 7000f to 2f, 12000f to 1.5f),
+        category = PresetCategory.GENRES,
+        description = "Aporta claridad a las capas y al ataque del bombo sin volver estridentes los sintetizadores.",
+        recommendedUse = "Trance, progressive trance y uplifting.",
+        contentType = "Bombo, pads y sintetizadores melódicos",
+        tonalCurveSummary = "Graves +2 dB, claridad +2 dB"
+    ),
+    FactoryPreset(
+        name = "Dubstep",
+        hint = "Subgrave firme con textura y ataque legibles",
+        gains = mapOf(40f to 3f, 80f to 2f, 250f to -0.5f, 1000f to 0f, 3000f to 1.5f, 7000f to 2f, 12000f to 1f),
+        category = PresetCategory.GENRES,
+        description = "Realza moderadamente el sub y el ataque, cuidando que las capas graves no se vuelvan turbias.",
+        recommendedUse = "Dubstep, brostep y bass music.",
+        contentType = "Subgrave, sintetizadores y percusión electrónica",
+        tonalCurveSummary = "Subgrave +3 dB, medios bajos -0.5 dB"
+    ),
+    FactoryPreset(
+        name = "Lo-fi",
+        hint = "Tono relajado con agudos suavizados",
+        gains = mapOf(60f to 1.5f, 120f to 1.5f, 250f to 0.5f, 500f to 0f, 2000f to -0.5f, 6000f to -1.5f, 12000f to -2f),
+        category = PresetCategory.GENRES,
+        description = "Suaviza el extremo agudo y mantiene calidez para una escucha relajada, sin imitar ni reparar una grabación.",
+        recommendedUse = "Lo-fi hip-hop, beats relajados y producciones de textura cálida.",
+        contentType = "Beats, muestras y escucha relajada",
+        tonalCurveSummary = "Graves +1.5 dB, agudos -1.5 a -2 dB"
+    ),
 
     // C. INSTRUMENTOS
     FactoryPreset(

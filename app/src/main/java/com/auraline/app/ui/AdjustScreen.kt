@@ -35,6 +35,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Search
@@ -84,9 +86,11 @@ import com.auraline.app.domain.AuraLineViewModel
 import com.auraline.core.audio.AuraLineSpectrum
 import com.auraline.core.domain.EqBand
 import com.auraline.core.domain.EqualizerState
+import com.auraline.core.domain.requiresBluetoothHeadroom
 import com.auraline.core.ui.components.AuraABButton
 import com.auraline.core.ui.components.AuraBandFader
 import com.auraline.core.ui.components.AuraDepth
+import com.auraline.core.ui.components.AuraFilledSlider
 import com.auraline.core.ui.components.AuraSegmentedButton
 import com.auraline.core.ui.components.AuraSlider
 import com.auraline.core.ui.components.AuraSurface
@@ -106,7 +110,11 @@ private enum class AdjustViewMode { GRAPH, FADERS }
  * controles de tono plegables, selector de presets y filtros auxiliares.
  */
 @Composable
-fun AdjustScreen(viewModel: AuraLineViewModel) {
+fun AdjustScreen(
+    viewModel: AuraLineViewModel,
+    fadersFullscreen: Boolean,
+    onToggleFadersFullscreen: () -> Unit
+) {
     val state by viewModel.state.collectAsState()
     val engine by viewModel.engine.collectAsState()
     val presets by viewModel.presets.collectAsState()
@@ -133,11 +141,6 @@ fun AdjustScreen(viewModel: AuraLineViewModel) {
     val selectBand = remember { { id: Int -> selectedBandId = id } }
     val onSetBandGain = remember(viewModel) { { id: Int, gain: Float -> viewModel.setBandGain(id, gain) } }
     val onResetBand = remember(viewModel) { { id: Int -> viewModel.resetBand(id) } }
-    val onGroupGain = remember(viewModel) {
-        { region: com.auraline.core.domain.AcousticRegion, delta: Float ->
-            viewModel.setBandGroupGainOffset(region, delta)
-        }
-    }
     val onResetGroup = remember(viewModel) {
         { region: com.auraline.core.domain.AcousticRegion -> viewModel.resetBandGroup(region) }
     }
@@ -163,7 +166,24 @@ fun AdjustScreen(viewModel: AuraLineViewModel) {
         selectedBand
     }
 
-    Column(
+    if (fadersFullscreen) {
+        Box(modifier = Modifier.fillMaxSize().padding(8.dp)) {
+            FadersRowView(
+                bands = bandsSnapshot,
+                gainRangeDb = state.gainRangeDb,
+                selectedBandId = selectedBand?.id,
+                onSelectBand = selectBand,
+                onSetBandGain = onSetBandGain,
+                onResetBand = onResetBand,
+                onResetGroup = onResetGroup,
+                onFaderTouch = onFaderTouch,
+                onLiveValue = onLiveValue,
+                isFullscreen = true,
+                onToggleFullscreen = onToggleFadersFullscreen
+            )
+        }
+    }
+    if (!fadersFullscreen) Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(pageScrollState, enabled = !faderTouchActive)
@@ -244,6 +264,7 @@ fun AdjustScreen(viewModel: AuraLineViewModel) {
                     InteractiveResponseGraph(
                         state = state,
                         sampleRateHz = if (engine.sampleRateHz > 0) engine.sampleRateHz.toFloat() else 48_000f,
+                        isBluetooth = engine.route.requiresBluetoothHeadroom(),
                         selectedBandId = selectedBand?.id,
                         onSelectBand = selectBand,
                         onSetBandGain = onSetBandGain,
@@ -258,10 +279,10 @@ fun AdjustScreen(viewModel: AuraLineViewModel) {
                         onSelectBand = selectBand,
                         onSetBandGain = onSetBandGain,
                         onResetBand = onResetBand,
-                        onGroupGain = onGroupGain,
                         onResetGroup = onResetGroup,
                         onFaderTouch = onFaderTouch,
-                        onLiveValue = onLiveValue
+                        onLiveValue = onLiveValue,
+                        onToggleFullscreen = onToggleFadersFullscreen
                     )
                 }
             }
@@ -275,6 +296,7 @@ fun AdjustScreen(viewModel: AuraLineViewModel) {
                     InteractiveResponseGraph(
                         state = state,
                         sampleRateHz = if (engine.sampleRateHz > 0) engine.sampleRateHz.toFloat() else 48_000f,
+                        isBluetooth = engine.route.requiresBluetoothHeadroom(),
                         selectedBandId = selectedBand?.id,
                         onSelectBand = selectBand,
                         onSetBandGain = onSetBandGain,
@@ -294,10 +316,10 @@ fun AdjustScreen(viewModel: AuraLineViewModel) {
                         onSelectBand = selectBand,
                         onSetBandGain = onSetBandGain,
                         onResetBand = onResetBand,
-                        onGroupGain = onGroupGain,
                         onResetGroup = onResetGroup,
                         onFaderTouch = onFaderTouch,
-                        onLiveValue = onLiveValue
+                        onLiveValue = onLiveValue,
+                        onToggleFullscreen = onToggleFadersFullscreen
                     )
                 }
             }
@@ -313,9 +335,7 @@ fun AdjustScreen(viewModel: AuraLineViewModel) {
                 onGainChanged = { viewModel.setBandGain(displayedBand!!.id, it) },
                 onToggleEnabled = { viewModel.setBandEnabled(displayedBand!!.id, it) },
                 onResetBand = { viewModel.resetBand(displayedBand!!.id) },
-                onResetAll = {
-                    com.auraline.core.domain.AcousticRegion.entries.forEach { viewModel.resetBandGroup(it) }
-                }
+                onResetAll = { viewModel.resetAllBands() }
             )
         }
 
@@ -353,7 +373,7 @@ fun AdjustScreen(viewModel: AuraLineViewModel) {
         }
     }
 
-    if (showPresetSheet) {
+    if (showPresetSheet && !fadersFullscreen) {
         PresetsBottomSheet(
             activePresetName = state.presetName,
             presets = presets,
@@ -368,7 +388,7 @@ fun AdjustScreen(viewModel: AuraLineViewModel) {
         )
     }
 
-    if (showFilterSheet) {
+    if (showFilterSheet && !fadersFullscreen) {
         AuxiliaryFiltersBottomSheet(
             state = state,
             onSetHpf = { enabled, freq -> haptic(); viewModel.setHpf(enabled, freq) },
@@ -382,7 +402,7 @@ fun AdjustScreen(viewModel: AuraLineViewModel) {
 }
 
 /**
- * Gráfico interactivo en Canvas con curva real compuesta, cuadrícula logarítmica (20Hz-20kHz),
+ * Gráfico interactivo en Canvas con la curva de bandas gráficas y filtros, cuadrícula logarítmica (20Hz-20kHz),
  * ejes cada 3 dB, espectro en vivo animado en fondo y nodos táctiles por banda (área táctil ≥ 48 dp).
  *
  * Drag-and-select: cuando se arrastra sobre la ÚLTIMA banda (la de frecuencia más alta o última
@@ -393,6 +413,7 @@ fun AdjustScreen(viewModel: AuraLineViewModel) {
 private fun InteractiveResponseGraph(
     state: EqualizerState,
     sampleRateHz: Float,
+    isBluetooth: Boolean,
     selectedBandId: Int?,
     onSelectBand: (Int) -> Unit,
     onSetBandGain: (Int, Float) -> Unit,
@@ -552,12 +573,13 @@ private fun InteractiveResponseGraph(
                 }
             }
 
-            // Capa 3: Curva compuesta real
+            // Capa 3: Curva de bandas gráficas y filtros (sin preamp manual ni controles rápidos de tono)
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val points = CompositeResponseCalculator.calculateCurvePoints(
                     state = state,
                     numPoints = 140,
-                    sampleRateHz = sampleRateHz
+                    sampleRateHz = sampleRateHz,
+                    isBluetooth = isBluetooth
                 )
                 if (points.isNotEmpty()) {
                     val path = Path()
@@ -613,18 +635,25 @@ private fun InteractiveResponseGraph(
                     }
 
                     val isSelected = band.id == selectedBandId
-                    val nodeRadius = if (isSelected) 8.dp.toPx() else 5.dp.toPx()
+                    val nodeRadius = if (isSelected) 5.dp.toPx() else 3.5.dp.toPx()
 
+                    drawCircle(
+                        color = colors.background,
+                        radius = nodeRadius + 1.dp.toPx(),
+                        center = Offset(cx, cy)
+                    )
                     drawCircle(
                         color = if (isSelected) colors.accent else colors.textPrimary,
                         radius = nodeRadius,
                         center = Offset(cx, cy)
                     )
-                    drawCircle(
-                        color = colors.background,
-                        radius = nodeRadius * 0.5f,
-                        center = Offset(cx, cy)
-                    )
+                    if (isSelected) {
+                        drawCircle(
+                            color = colors.background,
+                            radius = nodeRadius * 0.35f,
+                            center = Offset(cx, cy)
+                        )
+                    }
                 }
             }
 
@@ -700,10 +729,11 @@ private fun FadersRowView(
     onSelectBand: (Int) -> Unit,
     onSetBandGain: (Int, Float) -> Unit,
     onResetBand: (Int) -> Unit,
-    onGroupGain: (com.auraline.core.domain.AcousticRegion, Float) -> Unit = { _, _ -> },
     onResetGroup: (com.auraline.core.domain.AcousticRegion) -> Unit = { },
     onFaderTouch: (Boolean) -> Unit = {},
-    onLiveValue: (Float) -> Unit = {}
+    onLiveValue: (Float) -> Unit = {},
+    isFullscreen: Boolean = false,
+    onToggleFullscreen: () -> Unit = {}
 ) {
     val colors = AuraTheme.colors
     val scrollState = rememberScrollState()
@@ -718,9 +748,7 @@ private fun FadersRowView(
     val bankRowModifier = remember(scrollState) {
         Modifier.fillMaxSize().horizontalScroll(scrollState).padding(vertical = 10.dp)
     }
-    val lineCanvasModifier = remember { Modifier.fillMaxSize() }
     val miniRowModifier = remember { Modifier.fillMaxWidth().height(24.dp) }
-    val chipsRowModifier = remember { Modifier.fillMaxWidth() }
 
     AuraSurface(
         depth = AuraDepth.Raised,
@@ -754,28 +782,10 @@ private fun FadersRowView(
                     )
                 }
             }
-            // Chips por región espectral (Sub / Graves / Medios / Agudos)
             Row(
-                modifier = chipsRowModifier,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                val regionChips = remember(haptic, onGroupGain) {
-                    listOf(
-                        "Sub" to com.auraline.core.domain.AcousticRegion.SUBBASS,
-                        "Graves" to com.auraline.core.domain.AcousticRegion.DEEP_BASS,
-                        "Medios" to com.auraline.core.domain.AcousticRegion.MID,
-                        "Agudos" to com.auraline.core.domain.AcousticRegion.TREBLE
-                    ).map { (label, region) ->
-                        label to {
-                            haptic()
-                            onGroupGain(region, 0f)
-                            Unit
-                        }
-                    }
-                }
-                regionChips.forEach { (label, onClick) ->
-                    SelectableChip(text = label, selected = false, onClick = onClick)
-                }
                 val onResetAllGroups = remember(haptic, onResetGroup) {
                     {
                         haptic()
@@ -789,6 +799,20 @@ private fun FadersRowView(
                     selected = false,
                     onClick = onResetAllGroups
                 )
+                IconButton(
+                    onClick = { haptic(); onToggleFullscreen() },
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                        contentDescription = if (isFullscreen) {
+                            "Salir de pantalla completa"
+                        } else {
+                            "Abrir Faders en horizontal y pantalla completa"
+                        },
+                        tint = if (isFullscreen) colors.accent else colors.textSecondary
+                    )
+                }
             }
             // Banco de faders con línea de 0 dB
             Box(
@@ -798,7 +822,7 @@ private fun FadersRowView(
             ) {
                 Row(
                     modifier = bankRowModifier,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     bands.forEach { band ->
@@ -844,20 +868,10 @@ private fun FadersRowView(
                             )
                         }
                     }
-                // Línea de 0 dB a lo largo del banco
-                Canvas(modifier = lineCanvasModifier) {
-                    val centerY = size.height / 2f
-                    drawLine(
-                        color = colors.outline.copy(alpha = 0.5f),
-                        start = Offset(0f, centerY),
-                        end = Offset(size.width, centerY),
-                        strokeWidth = 1.dp.toPx()
-                    )
                 }
             }
         }
     }
-}
 }
 
 /** Celda del minimapa: componente skippable (parámetros primitivos) para no recompondner las 25 al arrastrar. */
@@ -911,18 +925,9 @@ private fun FaderColumnItem(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp),
         modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(
-                if (isSelected) colors.accent.copy(alpha = 0.15f) else Color.Transparent,
-                RoundedCornerShape(12.dp)
-            )
-            .border(
-                if (isSelected) 1.5.dp else 1.dp,
-                if (isSelected) colors.accent.copy(alpha = 0.4f) else colors.outline.copy(alpha = 0.2f),
-                RoundedCornerShape(12.dp)
-            )
+            .width(56.dp)
             .clickable(onClick = onBandColumnClick)
-            .padding(horizontal = 4.dp, vertical = 6.dp)
+            .padding(horizontal = 2.dp, vertical = 6.dp)
     ) {
         Text(
             text = "%.1f dB".format(gainDb),
@@ -937,6 +942,7 @@ private fun FaderColumnItem(
             onValueChange = onGainChange,
             onReset = onBandReset,
             label = labelText,
+            isSelected = isSelected,
             // Selección en el primer toque, antes de que empiece el arrastre.
             onSelect = onBandSelect,
             onLiveValue = onLiveValue,
@@ -1079,13 +1085,22 @@ private fun SelectedBandInspectorCard(
                     }
                 }
 
-                // En su propia fila para que «Restablecer» no se corte en pantallas estrechas.
+                // Acciones distintas y explícitas: conservar la banda seleccionada o todas las bandas.
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
                 ) {
                     SelectableChip(
-                        text = "Restablecer",
+                        text = "Restablecer banda",
+                        icon = Icons.Rounded.RestartAlt,
+                        selected = false,
+                        onClick = {
+                            haptic()
+                            onResetBand()
+                        }
+                    )
+                    SelectableChip(
+                        text = "Restablecer todos",
                         icon = Icons.Rounded.RestartAlt,
                         selected = false,
                         onClick = {
@@ -1183,7 +1198,7 @@ private fun PreampControlCard(
                 }
             }
 
-            androidx.compose.material3.Slider(
+            AuraFilledSlider(
                 value = localPreamp,
                 onValueChange = { if (!dragging) dragging = true; emitPreamp(it) },
                 onValueChangeFinished = {
@@ -1192,12 +1207,7 @@ private fun PreampControlCard(
                     haptic()
                 },
                 valueRange = -15f..15f,
-                colors = androidx.compose.material3.SliderDefaults.colors(
-                    thumbColor = colors.accent,
-                    activeTrackColor = colors.accent,
-                    inactiveTrackColor = colors.neumorphicCavity
-                ),
-                modifier = Modifier.fillMaxWidth()
+                label = "Preamplificador"
             )
         }
     }
@@ -1359,7 +1369,7 @@ private fun ToneSliderRow(
             modifier = Modifier.width(70.dp)
         )
         Box(modifier = Modifier.weight(1f)) {
-            androidx.compose.material3.Slider(
+            AuraFilledSlider(
                 value = localValue,
                 onValueChange = { if (!dragging) dragging = true; emit(it) },
                 onValueChangeFinished = {
@@ -1368,12 +1378,7 @@ private fun ToneSliderRow(
                     haptic()
                 },
                 valueRange = valueRange,
-                colors = androidx.compose.material3.SliderDefaults.colors(
-                    thumbColor = colors.accent,
-                    activeTrackColor = colors.accent,
-                    inactiveTrackColor = colors.neumorphicCavity
-                ),
-                modifier = Modifier.fillMaxWidth()
+                label = label
             )
         }
         Text(

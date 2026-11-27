@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -41,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.auraline.app.domain.AuraLineViewModel
 import com.auraline.core.domain.EqualizerState
+import com.auraline.core.domain.ReverbPresets
 import com.auraline.core.ui.components.AuraChip
 import com.auraline.core.ui.components.AuraChipState
 import com.auraline.core.ui.components.AuraDepth
@@ -51,8 +53,7 @@ import com.auraline.core.ui.components.hapticFeedback
 import com.auraline.core.ui.theme.AuraTheme
 
 /**
- * Destino "Sonido": visualización de la cadena de efectos y control maestro de dinámicos,
- * espacialización, puerta de ruido, compresor/limitador y reverberación.
+ * Destino "Sonido": controles de imagen estéreo y salida.
  */
 @Composable
 fun SonidoScreen(viewModel: AuraLineViewModel) {
@@ -66,46 +67,7 @@ fun SonidoScreen(viewModel: AuraLineViewModel) {
             .padding(top = LocalHeaderHeight.current + 12.dp, bottom = LocalBottomBarHeight.current + 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // 1. Interruptor Maestro de Efectos y Cadena Visual
-        MasterEffectsChainCard(
-            state = state,
-            onToggleMaster = { viewModel.setEffectsEnabled(it) }
-        )
-
-        // 2. Puerta de Ruido (Gate)
-        GateModuleCard(
-            state = state,
-            onToggleGate = { enabled ->
-                viewModel.setModules(state.modules.copy(gate = enabled))
-            },
-            onThresholdChanged = { th ->
-                viewModel.setGate(state.gate.copy(thresholdDb = th))
-            }
-        )
-
-        // 3. Compresor & Limitador
-        CompressorLimiterModuleCard(
-            state = state,
-            onToggleCompressor = { enabled ->
-                viewModel.setModules(state.modules.copy(compressor = enabled, limiter = enabled))
-            },
-            onThresholdChanged = { th ->
-                viewModel.setCompressor(state.compressor.copy(threshold = th))
-            }
-        )
-
-        // 4. Reverberación Espacial
-        ReverbModuleCard(
-            state = state,
-            onToggleReverb = { enabled ->
-                viewModel.setModules(state.modules.copy(reverb = enabled))
-            },
-            onPresetSelected = { presetName ->
-                viewModel.applyReverbPreset(presetName)
-            }
-        )
-
-        // 5. Imagen Estéreo y Volumen Maestro
+        // Imagen Estéreo y Salida
         StereoVolumeCard(
             state = state,
             onBalanceChanged = { viewModel.setBalance(it) },
@@ -176,6 +138,28 @@ private fun MasterEffectsChainCard(
                 Icon(imageVector = Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(14.dp))
                 ChainStepItem("Estéreo", state.effectsEnabled)
             }
+        }
+    }
+}
+
+@Composable
+private fun MotorActivationCard(onToggleMotor: (Boolean) -> Unit) {
+    val colors = AuraTheme.colors
+
+    AuraSurface(
+        depth = AuraDepth.Surface,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Motor de audio apagado", color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Text("Enciéndelo para aplicar estos ajustes a la reproducción.", color = colors.textSecondary, fontSize = 12.sp)
+            }
+            AuraSwitch(checked = false, onCheckedChange = onToggleMotor)
         }
     }
 }
@@ -328,7 +312,7 @@ private fun ReverbModuleCard(
     onPresetSelected: (String) -> Unit
 ) {
     val colors = AuraTheme.colors
-    val presets = listOf("Estudio", "Sala", "Catedral", "Placa", "Gran Hall")
+    val selectedPreset = ReverbPresets.firstOrNull { it.params == state.reverb }?.name
 
     AuraSurface(
         depth = AuraDepth.Surface,
@@ -354,14 +338,14 @@ private fun ReverbModuleCard(
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                presets.forEachIndexed { index, name ->
+                ReverbPresets.forEach { preset ->
                     AuraChip(
-                        label = name,
-                        state = if (index == 0) AuraChipState.Selected else AuraChipState.Default,
-                        onClick = { onPresetSelected(name) }
+                        label = preset.name,
+                        state = if (preset.name == selectedPreset) AuraChipState.Selected else AuraChipState.Default,
+                        onClick = { onPresetSelected(preset.name) }
                     )
                 }
             }
@@ -394,13 +378,23 @@ private fun StereoVolumeCard(
 
             // Balance L / R
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                val balance = state.stereo.balance.coerceIn(-100f, 100f)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(text = "Balance L / R", color = colors.textSecondary, fontSize = 12.sp)
-                    Text(text = if (state.stereo.balance == 0f) "Centro" else "%.2f".format(state.stereo.balance), color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = when {
+                            balance < 0f -> "Izquierda ${-balance.toInt()}%"
+                            balance > 0f -> "Derecha ${balance.toInt()}%"
+                            else -> "Centro"
+                        },
+                        color = colors.accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
                 AuraSlider(
-                    value = state.stereo.balance,
-                    valueRange = -1f..1f,
+                    value = balance,
+                    valueRange = -100f..100f,
                     onValueChange = onBalanceChanged,
                     label = "Balance"
                 )
@@ -413,8 +407,8 @@ private fun StereoVolumeCard(
                     Text(text = "%.1f x".format(state.stereo.expansion), color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
                 AuraSlider(
-                    value = state.stereo.expansion,
-                    valueRange = 0f..2f,
+                    value = state.stereo.expansion.coerceIn(1f, 2f),
+                    valueRange = 1f..2f,
                     onValueChange = onExpansionChanged,
                     label = "Stereo Width"
                 )
@@ -428,6 +422,19 @@ private fun StereoVolumeCard(
             ) {
                 Text(text = "Mezcla Mono", color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 AuraSwitch(checked = state.stereo.mono, onCheckedChange = onToggleMono)
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(text = "Volumen multimedia", color = colors.textSecondary, fontSize = 12.sp)
+                    Text(text = "%.0f%%".format(state.volume.percent), color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                AuraSlider(
+                    value = state.volume.percent.coerceIn(0f, 100f),
+                    valueRange = 0f..100f,
+                    onValueChange = onVolumeChanged,
+                    label = "Volumen multimedia"
+                )
             }
         }
     }
