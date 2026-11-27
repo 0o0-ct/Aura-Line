@@ -407,22 +407,8 @@ fun SelectableChip(
         )
     }
 
-    // Inactivo = Convexo. Activo = Cóncavo + Brillo
-    val interactionModifier = if (selected) {
-        Modifier.neumorphicConcave(
-            radius = 999.dp,
-            shadowColor = colors.neumorphicCavity,
-            highlightColor = accent.copy(alpha = 0.5f),
-            elevation = 4.dp
-        )
-    } else {
-        Modifier.neumorphicConvex(
-            radius = 999.dp,
-            highlightColor = colors.neumorphicHighlight,
-            shadowColor = colors.neumorphicShadow,
-            elevation = 3.dp
-        )
-    }
+    // Plano: sin brillos ni sombras neumórficas
+    val interactionModifier = Modifier
 
     val horizontalPadding = if (text.isEmpty()) 18.dp else 14.dp
     val verticalPadding = if (text.isEmpty()) 12.dp else 8.dp
@@ -1577,26 +1563,12 @@ fun AuraSwitch(
             },
         contentAlignment = Alignment.CenterStart
     ) {
-        // En el diseño, cuando esta ON, se ve un pequeño punto interior en el thumb.
         Box(
             modifier = Modifier
                 .offset(x = thumbOffset)
                 .size(thumbSize)
-                .neumorphicConvex(
-                    radius = thumbSize / 2,
-                    highlightColor = colors.neumorphicHighlight,
-                    shadowColor = colors.neumorphicShadow,
-                    elevation = 2.dp
-                )
-                .background(thumbColor, CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(6.dp)
-                    .background(if (checked) accent else colors.background, CircleShape)
-            )
-        }
+                .background(thumbColor, CircleShape)
+        )
     }
 }
 

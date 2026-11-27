@@ -4,7 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,10 +20,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,6 +36,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -207,22 +212,34 @@ fun AuraBandFader(
     onValueChange: (Float) -> Unit,
     onReset: () -> Unit,
     modifier: Modifier = Modifier,
-    label: String = "Fader"
+    label: String = "Fader",
+    onDragStart: () -> Unit = {},
+    onDragEnd: () -> Unit = {}
 ) {
     val colors = AuraTheme.colors
+    val haptic = hapticFeedback()
+    val view = LocalView.current
     val activeTrackBrush = remember(colors.accent) {
         Brush.verticalGradient(listOf(colors.accent, colors.accent.copy(alpha = 0.45f)))
     }
     val range = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.001f)
     var trackHeight by remember { mutableFloatStateOf(1f) }
-    val normalized = ((value - valueRange.start) / range).coerceIn(0f, 1f)
+
+    // Estado local para evitar recomposiciones masivas y parpadeo
+    var isDragging by remember { mutableStateOf(false) }
+    var localValue by remember { mutableStateOf(value) }
+    LaunchedEffect(value) { if (!isDragging) localValue = value }
+    val normalized = ((localValue - valueRange.start) / range).coerceIn(0f, 1f)
+
+    val currentValue by rememberUpdatedState(localValue)
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
 
     Column(
         modifier = modifier
             .width(64.dp)
             .semantics {
                 contentDescription = label
-                stateDescription = "%.1f".format(value)
+                stateDescription = "%.1f dB".format(value)
             },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -232,45 +249,86 @@ fun AuraBandFader(
                 .height(180.dp)
                 .width(48.dp)
                 .onSizeChanged { trackHeight = it.height.toFloat().coerceAtLeast(1f) }
-                .pointerInput(value, valueRange) {
-                    detectDragGestures(
-                        onDrag = { change, dragAmount ->
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures(
+                        onDragStart = {
+                            isDragging = true
+                            view.parent?.requestDisallowInterceptTouchEvent(true)
+                            onDragStart()
+                        },
+                        onVerticalDrag = { change, dragAmount ->
                             change.consume()
-                            val next = value - (dragAmount.y / trackHeight) * range
-                            onValueChange(next.coerceIn(valueRange.start, valueRange.endInclusive))
+                            val next = currentValue - (dragAmount / trackHeight) * range
+                            val clamped = next.coerceIn(valueRange.start, valueRange.endInclusive)
+                            localValue = clamped
+                            currentOnValueChange(clamped)
                         },
                         onDragEnd = {
-                            if (abs(value) < 0.05f) onValueChange(0f.coerceIn(valueRange))
+                            haptic()
+                            if (abs(currentValue) < 0.05f) currentOnValueChange(0f.coerceIn(valueRange))
+                            isDragging = false
+                            onDragEnd()
+                        },
+                        onDragCancel = {
+                            isDragging = false
+                            onDragEnd()
                         }
                     )
                 },
             contentAlignment = Alignment.Center
         ) {
             Canvas(modifier = Modifier.fillMaxHeight().width(4.dp)) {
-                val centerY = size.height * (1f - normalized)
+                val centerY = size.height * (1f - 0.5f) // centro = 0 dB (rango simétrico)
+                val thumbY = size.height * (1f - normalized)
+                // Pista de fondo
                 drawLine(
                     color = colors.neumorphicCavity,
                     start = Offset(size.width / 2f, 0f),
                     end = Offset(size.width / 2f, size.height),
                     strokeWidth = size.width
                 )
+                // Relleno desde el centro (0 dB) hasta el pulgar
+                if (thumbY < centerY) {
+                    drawLine(
+                        brush = activeTrackBrush,
+                        start = Offset(size.width / 2f, thumbY),
+                        end = Offset(size.width / 2f, centerY),
+                        strokeWidth = size.width
+                    )
+                } else if (thumbY > centerY) {
+                    drawLine(
+                        brush = activeTrackBrush,
+                        start = Offset(size.width / 2f, centerY),
+                        end = Offset(size.width / 2f, thumbY),
+                        strokeWidth = size.width
+                    )
+                }
+                // Marca de 0 dB
                 drawLine(
-                    brush = activeTrackBrush,
-                    start = Offset(size.width / 2f, centerY),
-                    end = Offset(size.width / 2f, size.height),
-                    strokeWidth = size.width
+                    color = colors.textSecondary.copy(alpha = 0.6f),
+                    start = Offset(0f, centerY),
+                    end = Offset(size.width, centerY),
+                    strokeWidth = 1.dp.toPx()
                 )
             }
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = (180.dp * (1f - normalized)).coerceIn(0.dp, 152.dp))
-                    .size(28.dp)
-                    .clip(CircleShape)
-                    .background(colors.accent)
-                    .border(2.dp, colors.textPrimary.copy(alpha = 0.7f), CircleShape)
-                    .clickable(onClick = onReset)
-            )
+                    .padding(top = ((180.dp * (1f - normalized)) - 6.dp).coerceIn(0.dp, 168.dp))
+                    .width(36.dp)
+                    .height(12.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(colors.surfaceElevated)
+                    .border(1.dp, colors.outline, RoundedCornerShape(2.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(2.dp)
+                        .height(8.dp)
+                        .background(colors.textPrimary)
+                )
+            }
         }
         Text(
             text = label,
@@ -279,6 +337,138 @@ fun AuraBandFader(
             maxLines = 1
         )
     }
+}
+
+@Composable
+fun AuraABButton(
+    active: Boolean,
+    onToggle: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = AuraTheme.colors
+    val haptic = hapticFeedback()
+    val shape = RoundedCornerShape(14.dp)
+    val containerColor = if (active) colors.warning.copy(alpha = 0.20f) else colors.surfaceElevated
+    val borderColor = if (active) colors.warning else colors.outline.copy(alpha = 0.35f)
+    val textColor = if (active) colors.warning else colors.textPrimary
+
+    Row(
+        modifier = modifier
+            .height(44.dp)
+            .clip(shape)
+            .background(containerColor, shape)
+            .border(1.dp, borderColor, shape)
+            .clickable {
+                haptic()
+                onToggle(!active)
+            }
+            .semantics {
+                role = Role.Button
+                stateDescription = if (active) "Bypass A/B activo (Señal plana)" else "Procesado activo"
+            }
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .background(if (active) colors.warning else colors.positive, CircleShape)
+        )
+        Text(
+            text = if (active) "A/B: Señal Plana" else "A/B: Ecualizado",
+            color = textColor,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold
+        )
+    }
+}
+
+@Composable
+fun <T> AuraSegmentedButton(
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = AuraTheme.colors
+    val haptic = hapticFeedback()
+    val shape = RoundedCornerShape(999.dp)
+
+    Row(
+        modifier = modifier
+            .height(38.dp)
+            .clip(shape)
+            .background(colors.surfaceElevated.copy(alpha = 0.7f), shape)
+            .border(1.dp, colors.outline.copy(alpha = 0.3f), shape)
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        options.forEach { (option, label) ->
+            val isSelected = option == selected
+            val itemShape = RoundedCornerShape(999.dp)
+            val bg = if (isSelected) colors.accent else Color.Transparent
+            val fg = if (isSelected) colors.onAccent else colors.textSecondary
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(itemShape)
+                    .background(bg, itemShape)
+                    .clickable {
+                        if (!isSelected) {
+                            haptic()
+                            onSelect(option)
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = label,
+                    color = fg,
+                    fontSize = 12.sp,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun AuraSlider(
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    label: String = ""
+) {
+    val colors = AuraTheme.colors
+    val haptic = hapticFeedback()
+
+    androidx.compose.material3.Slider(
+        value = value,
+        onValueChange = onValueChange,
+        onValueChangeFinished = { haptic() },
+        valueRange = valueRange,
+        enabled = enabled,
+        colors = androidx.compose.material3.SliderDefaults.colors(
+            thumbColor = colors.accent,
+            activeTrackColor = colors.accent,
+            inactiveTrackColor = colors.neumorphicCavity,
+            disabledThumbColor = colors.textSecondary,
+            disabledActiveTrackColor = colors.textSecondary,
+            disabledInactiveTrackColor = colors.neumorphicCavity
+        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .semantics {
+                contentDescription = label
+                stateDescription = "%.1f".format(value)
+            }
+    )
 }
 
 @Composable

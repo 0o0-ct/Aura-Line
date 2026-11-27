@@ -167,7 +167,7 @@ fun EqualizerScreen(viewModel: AuraLineViewModel) {
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 18.dp)
-            .padding(top = 148.dp, bottom = 140.dp),
+            .padding(top = LocalHeaderHeight.current + 12.dp, bottom = LocalBottomBarHeight.current + 12.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
         // PUNTO FOCAL (hallazgo 7): el estado REAL del motor es el primer elemento,

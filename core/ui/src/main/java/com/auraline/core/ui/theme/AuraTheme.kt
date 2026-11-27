@@ -72,18 +72,20 @@ fun readableOn(background: Color): Color =
  * todas las superficies donde se pinta. Conserva el matiz siempre que puede.
  */
 private fun readableTextOn(candidate: Color, backgrounds: List<Color>): Color {
-    fun Color.isReadable() = backgrounds.all { contrastRatio(this, it) >= 4.5f }
-    if (candidate.isReadable()) return candidate
+    fun isReadable(c: Color) = backgrounds.all { contrastRatio(c, it) >= 4.5f }
+    if (isReadable(candidate)) return candidate
 
     val averageLuminance = backgrounds.map { it.relativeLuminance() }.average().toFloat()
     val target = if (averageLuminance < 0.5f) Color.White else Color.Black
-    var ratio = 0.1f
-    while (ratio <= 1f) {
+    var ratio = 0.05f
+    while (ratio <= 1.0f) {
         val adjusted = blendColors(candidate, target, ratio).copy(alpha = 1f)
-        if (adjusted.isReadable()) return adjusted
-        ratio += 0.1f
+        if (isReadable(adjusted)) return adjusted
+        ratio += 0.05f
     }
-    return target
+    return listOf(Color.White, Color.Black).maxByOrNull { c ->
+        backgrounds.minOf { contrastRatio(c, it) }
+    } ?: Color.White
 }
 
 private fun blendColors(c1: Color, c2: Color, ratio: Float): Color {
@@ -203,19 +205,16 @@ fun buildMonochromaticTheme(palette: AuraPalette): AuraColors {
     val brightest = sorted.last()
     val mid = sorted[sorted.size / 2]
 
-    // Base de fondo (Canvas):
-    // Usamos el tono más profundo de la paleta mezclado armónicamente con una base oscura
-    // para garantizar confort visual, saturación elegante y profundidad 3D
+    // Base de fondo (Canvas L0):
     val bgBlend = if (darkest.calcLuminance() < 0.14f) 0.35f else 0.70f
     val background = blendColors(darkest, Color(0xFF090D14), bgBlend)
 
-    // Superficie para tarjetas Neumórficas (con tinte visible y rico de la paleta):
-    val cardBase = if (sorted.size >= 2) sorted[1] else darkest
-    val surface = blendColors(cardBase, background, 0.40f)
+    // Superficie para tarjetas L1 (tinción oscura de la paleta):
+    val darkTint = sorted.firstOrNull { it.calcLuminance() < 0.3f } ?: darkest
+    val surface = blendColors(background, darkTint, 0.15f)
 
-    // Superficie elevada (botones convexos, cuerpo de faders y perillas):
-    val elevBase = if (sorted.size >= 3) sorted[2] else cardBase
-    val surfaceElevated = blendColors(elevBase, surface, 0.45f)
+    // Superficie elevada L2 (botones convexos, cuerpo de faders):
+    val surfaceElevated = blendColors(surface, Color(0xFF1E293B), 0.25f)
 
     // Acento de control y curvas:
     val accent = if (brightest.calcLuminance() > 0.88f && sorted.size > 2) {

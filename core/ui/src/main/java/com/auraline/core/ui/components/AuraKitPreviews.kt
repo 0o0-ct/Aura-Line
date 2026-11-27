@@ -42,6 +42,15 @@ private fun AuraKitShellPreview() {
                     )
                 }
             }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AuraABButton(active = false, onToggle = {})
+                AuraABButton(active = true, onToggle = {})
+            }
+            AuraSegmentedButton(
+                options = listOf("graph" to "Gráfico", "faders" to "Faders"),
+                selected = "graph",
+                onSelect = {}
+            )
         }
     }
 }

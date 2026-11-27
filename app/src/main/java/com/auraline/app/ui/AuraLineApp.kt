@@ -4,9 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,15 +25,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -52,14 +51,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -68,12 +69,11 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.auraline.app.audio.AudioForegroundService
 import com.auraline.app.domain.AuraLineViewModel
+import com.auraline.core.ui.components.AuraStatusPill
 import com.auraline.core.ui.components.AuraSwitch
 import com.auraline.core.ui.components.LocalHapticsEnabled
 import com.auraline.core.ui.components.LocalPowered
-import com.auraline.core.ui.components.StatusPill
 import com.auraline.core.ui.components.hapticFeedback
-import com.auraline.core.ui.components.neumorphicConvex
 import com.auraline.core.ui.theme.AuraTheme
 import kotlinx.coroutines.launch
 
@@ -83,9 +83,10 @@ private data class Destination(
 )
 
 private val destinations = listOf(
-    Destination("Ecualizador", Icons.Rounded.GraphicEq),
-    Destination("Tono", Icons.Rounded.Tune),
-    Destination("Ajustes", Icons.Rounded.Settings)
+    Destination("Ahora", Icons.Rounded.AutoAwesome),
+    Destination("Ajustar", Icons.Rounded.GraphicEq),
+    Destination("Sonido", Icons.Rounded.Tune),
+    Destination("Perfiles", Icons.Rounded.Bookmark)
 )
 
 /** Ancho a partir del cual se usa riel lateral (tablets y plegables abiertos). */
@@ -94,11 +95,20 @@ private val ExpandedWidth = 600.dp
 /** Ancho máximo del contenido en pantallas grandes para que los controles no se estiren. */
 private val MaxContentWidth = 960.dp
 
+/** Altura medida del header flotante (incluye status bar). */
+val LocalHeaderHeight = androidx.compose.runtime.compositionLocalOf { 140.dp }
+
+/** Altura medida del dock/barra inferior flotante (incluye nav bar). */
+val LocalBottomBarHeight = androidx.compose.runtime.compositionLocalOf { 120.dp }
+
 @Composable
 fun AuraLineApp(viewModel: AuraLineViewModel) {
     val colors = AuraTheme.colors
     val configuration = LocalConfiguration.current
     val expanded = configuration.screenWidthDp.dp >= ExpandedWidth
+    val density = LocalDensity.current
+    var headerHeight by remember { mutableStateOf(140.dp) }
+    var dockHeight by remember { mutableStateOf(120.dp) }
     val state by viewModel.state.collectAsState()
     val accent = if (state.motorEnabled) colors.accent else colors.textSecondary
     val settings by viewModel.settings.collectAsState()
@@ -109,6 +119,7 @@ fun AuraLineApp(viewModel: AuraLineViewModel) {
     val scope = rememberCoroutineScope()
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var autoChecked by rememberSaveable { mutableStateOf(false) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(state.motorEnabled) {
@@ -132,9 +143,11 @@ fun AuraLineApp(viewModel: AuraLineViewModel) {
         }
     }
 
-    BackHandler(enabled = tab != 0 || showDiagnostics) {
+    BackHandler(enabled = tab != 0 || showSettings || showDiagnostics) {
         if (showDiagnostics) {
             showDiagnostics = false
+        } else if (showSettings) {
+            showSettings = false
         } else {
             tab = 0
         }
@@ -142,10 +155,12 @@ fun AuraLineApp(viewModel: AuraLineViewModel) {
 
     CompositionLocalProvider(
         LocalHapticsEnabled provides settings.hapticFeedback,
-        LocalPowered provides state.motorEnabled
+        LocalPowered provides state.motorEnabled,
+        LocalHeaderHeight provides headerHeight,
+        LocalBottomBarHeight provides if (expanded) 16.dp else dockHeight
     ) {
         Box(modifier = Modifier.fillMaxSize().background(colors.background)) {
-            // Fondo de lienzo ambiental (Apple ambient light blooms para iluminar el cristal translúcido)
+            // Fondo de lienzo ambiental (blooms reactivos de luz)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -178,7 +193,7 @@ fun AuraLineApp(viewModel: AuraLineViewModel) {
                         .fillMaxSize()
                         .padding(innerPadding)
                 ) {
-                    if (expanded) {
+                    if (expanded && !showSettings && !showDiagnostics) {
                         SideRail(
                             selected = tab,
                             accent = accent,
@@ -202,27 +217,33 @@ fun AuraLineApp(viewModel: AuraLineViewModel) {
                                     viewModel = viewModel,
                                     onBack = { showDiagnostics = false }
                                 )
+                            } else if (showSettings) {
+                                SettingsScreen(
+                                    viewModel = viewModel,
+                                    onOpenDiagnostics = { showDiagnostics = true }
+                                )
                             } else {
                                 when (tab) {
-                                    0 -> EqualizerScreen(viewModel = viewModel)
-                                    1 -> ToneScreen(viewModel = viewModel)
-                                    else -> SettingsScreen(
-                                        viewModel = viewModel,
-                                        onOpenDiagnostics = { showDiagnostics = true }
-                                    )
+                                    0 -> AhoraScreen(viewModel = viewModel)
+                                    1 -> AdjustScreen(viewModel = viewModel)
+                                    2 -> SonidoScreen(viewModel = viewModel)
+                                    else -> PerfilesScreen(viewModel = viewModel)
                                 }
                             }
-
                         }
                     }
-
                 }
             }
 
             FloatingHeader(
-                title = destinations[tab].label,
+                title = if (showDiagnostics) "Diagnóstico" else if (showSettings) "Ajustes" else destinations[tab].label,
                 state = state,
                 engine = engine,
+                showSettings = showSettings,
+                onOpenSettings = {
+                    haptic()
+                    showSettings = !showSettings
+                },
                 onMotorChanged = { enabled ->
                     viewModel.toggleMotor(enabled)
                     scope.launch {
@@ -231,15 +252,23 @@ fun AuraLineApp(viewModel: AuraLineViewModel) {
                         )
                     }
                 },
-                modifier = Modifier.align(Alignment.TopCenter)
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .onGloballyPositioned { coords ->
+                        with(density) { headerHeight = coords.size.height.toDp() }
+                    }
             )
 
-            if (!expanded) {
+            if (!expanded && !showSettings && !showDiagnostics) {
                 FloatingDock(
                     selected = tab,
                     accent = accent,
                     onSelect = { index -> haptic(); tab = index },
-                    modifier = Modifier.align(Alignment.BottomCenter)
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .onGloballyPositioned { coords ->
+                            with(density) { dockHeight = coords.size.height.toDp() }
+                        }
                 )
             }
         }
@@ -251,6 +280,8 @@ private fun FloatingHeader(
     title: String,
     state: com.auraline.core.domain.EqualizerState,
     engine: com.auraline.core.domain.EngineStatus,
+    showSettings: Boolean,
+    onOpenSettings: () -> Unit,
     onMotorChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -258,66 +289,73 @@ private fun FloatingHeader(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(
-                Brush.verticalGradient(
-                    0.0f to colors.background,
-                    0.82f to colors.background.copy(alpha = 0.96f),
-                    1.0f to Color.Transparent
-                )
-            )
+            .background(colors.background)
             .statusBarsPadding()
-            .padding(horizontal = 20.dp, vertical = 14.dp)
-            .padding(bottom = 14.dp)
+            .padding(horizontal = 20.dp, vertical = 10.dp)
+            .padding(bottom = 10.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    color = colors.textPrimary,
-                    fontSize = 34.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-1.1).sp,
-                    lineHeight = 38.sp,
-                    modifier = Modifier.semantics { heading() }
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(top = 4.dp)
-                ) {
-                    StatusPill(
-                        text = if (state.motorEnabled) "Motor activo" else "Motor apagado",
-                        color = if (state.motorEnabled) colors.positive else colors.textSecondary
-                    )
-                    Text(
-                        text = buildString {
-                            append(engine.route.label)
-                            engine.outputName?.let { append(" · ").append(it) }
-                            if (engine.sampleRateHz > 0) {
-                                append(" · ").append(engine.sampleRateHz).append(" Hz")
-                            }
-                            append(" · ").append(engine.channels).append(" canales")
-                        },
-                        color = colors.textSecondary.copy(alpha = 0.85f),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1
+            Text(
+                text = title,
+                color = colors.textPrimary,
+                fontSize = 30.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.8).sp,
+                lineHeight = 34.sp,
+                modifier = Modifier.semantics { heading() }
+            )
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                IconButton(onClick = onOpenSettings) {
+                    Icon(
+                        imageVector = Icons.Rounded.Settings,
+                        contentDescription = "Ajustes",
+                        tint = if (showSettings) colors.accent else colors.textSecondary
                     )
                 }
+                AuraSwitch(
+                    checked = state.motorEnabled,
+                    onCheckedChange = onMotorChanged
+                )
             }
-            AuraSwitch(
-                checked = state.motorEnabled,
-                onCheckedChange = onMotorChanged
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(top = 4.dp)
+        ) {
+            AuraStatusPill(
+                status = com.auraline.core.ui.components.AuraStatus(
+                    text = if (state.motorEnabled) "Motor activo" else "Motor apagado",
+                    state = if (state.motorEnabled) com.auraline.core.ui.components.AuraStatusState.Active else com.auraline.core.ui.components.AuraStatusState.Neutral
+                )
+            )
+            Text(
+                text = buildString {
+                    append(engine.route.label)
+                    engine.outputName?.let { append(" · ").append(it) }
+                    if (engine.sampleRateHz > 0) {
+                        append(" · ").append(engine.sampleRateHz).append(" Hz")
+                    }
+                },
+                color = colors.textSecondary.copy(alpha = 0.85f),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1
             )
         }
     }
 }
 
-/** Dock flotante inferior (teléfonos): cristal esmerilado estilo iOS/macOS. */
+/** Dock flotante inferior (teléfonos): cristal esmerilado estilo instrumento. */
 @Composable
 private fun FloatingDock(
     selected: Int,
@@ -335,8 +373,8 @@ private fun FloatingDock(
         val dockShape = RoundedCornerShape(32.dp)
         Row(
             modifier = Modifier
-                .widthIn(max = 460.dp)
-                .fillMaxWidth(0.94f)
+                .widthIn(max = 480.dp)
+                .fillMaxWidth(0.96f)
                 .height(68.dp)
                 .glassDock(dockShape)
                 .padding(horizontal = 10.dp, vertical = 6.dp),
@@ -356,7 +394,7 @@ private fun FloatingDock(
     }
 }
 
-/** Riel lateral (tablets / pantallas ≥ 600 dp): mismo cristal, orientación vertical. */
+/** Riel lateral (tablets / pantallas ≥ 600 dp): cristal, orientación vertical. */
 @Composable
 private fun SideRail(
     selected: Int,

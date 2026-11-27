@@ -1,0 +1,9 @@
+<resources>
+    <string name="aura_on">Enabled</string>
+    <string name="aura_off">Disabled</string>
+    <string name="aura_selected">Selected</string>
+    <string name="aura_not_selected">Not selected</string>
+    <string name="aura_preview">Preview</string>
+    <string name="aura_unavailable">Unavailable</string>
+    <string name="aura_reset_to_zero">Reset to 0 dB</string>
+</resources>

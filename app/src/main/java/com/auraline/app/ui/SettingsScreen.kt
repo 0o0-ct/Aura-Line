@@ -116,7 +116,7 @@ fun SettingsScreen(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 18.dp)
-            .padding(top = 148.dp, bottom = 140.dp),
+            .padding(top = LocalHeaderHeight.current + 12.dp, bottom = LocalBottomBarHeight.current + 12.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
         // APARIENCIA: solo preferencias de presentación en esta pestaña.

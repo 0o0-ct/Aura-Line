@@ -150,7 +150,7 @@ fun DiagnosticsScreen(
     }
 
     Scaffold(
-        modifier = Modifier.fillMaxSize().padding(top = 110.dp, bottom = 100.dp),
+        modifier = Modifier.fillMaxSize().padding(top = LocalHeaderHeight.current + 12.dp, bottom = LocalBottomBarHeight.current + 12.dp),
         topBar = {
             TopAppBar(
                 title = { Text("Diagnóstico del Sistema", fontWeight = FontWeight.Bold) },

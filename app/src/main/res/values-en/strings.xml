@@ -1,0 +1,69 @@
+<resources>
+    <string name="app_name">AuraLine</string>
+    <string name="notification_channel_name">Audio Engine</string>
+    <string name="notification_channel_description">AuraLine audio processing status</string>
+    <string name="notification_active">Processing audio output</string>
+    <string name="notification_stop">Turn off engine</string>
+
+    <string name="st_visual_identity">VISUAL IDENTITY</string>
+    <string name="st_palette_curated">Curated</string>
+    <string name="st_palette_explore">Explore 30</string>
+    <string name="st_palette_desc">Select your preferred color accent for the audio instrument.</string>
+    <string name="st_eq_title">EQUALLIZER BANDS</string>
+    <string name="st_bands_count">%1$d bands</string>
+    <string name="st_band_resolution">Band resolution</string>
+    <string name="st_bands_hint">Supported resolution from 20 to 25 bands.</string>
+    <string name="st_behavior_title">SYSTEM BEHAVIOR</string>
+    <string name="st_profiles_title">Profiles by output</string>
+    <string name="st_profiles_desc">Automatically switch profiles when connecting devices.</string>
+    <string name="st_haptic_title">Haptic feedback</string>
+    <string name="st_haptic_desc">Tactile response when crossing 0 dB or adjusting controls.</string>
+    <string name="st_autostart_title">Auto start</string>
+    <string name="st_autostart_desc">Start audio engine automatically when device boots.</string>
+    <string name="st_capture_title">Audio capture mode</string>
+    <string name="st_capture_desc">Direct audio playback capture mode.</string>
+    <string name="st_capture_warning">Requires audio capture permission.</string>
+    <string name="st_background_title">BATTERY OPTIMIZATION</string>
+    <string name="st_background_desc">Allow background execution to maintain uninterrupted audio processing.</string>
+    <string name="st_battery_protected">Protected</string>
+    <string name="st_battery_unprotected">Unprotected</string>
+    <string name="st_configure">Configure</string>
+    <string name="st_version_status">Sample rate %1$d Hz · %2$s</string>
+    <string name="st_global">Global Scope</string>
+    <string name="st_no_chain">Local Scope</string>
+    <string name="st_palette_preview_desc">Preview palette colors on app surface.</string>
+    <string name="st_apply">Apply</string>
+    <string name="st_cancel">Cancel</string>
+
+    <string name="eq_engine_title">Engine Status</string>
+    <string name="eq_engine_live">LIVE</string>
+    <string name="eq_engine_idle">IDLE</string>
+    <string name="eq_engine_off_hint">Idle: turn on engine to process audio output</string>
+    <string name="eq_engine_route">Route: %1$s</string>
+    <string name="eq_engine_output">Output: %1$s</string>
+    <string name="eq_engine_format">%1$d Hz · %2$d channels · %3$d sessions</string>
+    <string name="eq_engine_stages_count">%1$d of %2$d stages active</string>
+    <string name="eq_engine_show_stages">Show processing stages</string>
+    <string name="eq_engine_hide_stages">Hide stages</string>
+    <string name="eq_bypass_active">Bypass active</string>
+    <string name="eq_bypass">Bypass</string>
+
+    <string name="set_check_title">Engine Audio Check</string>
+    <string name="set_check_intro">Measures with microphone whether equalizer alters real acoustic output.</string>
+    <string name="set_check_requirements">Requirements: speaker output, volume ≥ 50%, phone resting in silence.</string>
+    <string name="set_check_measuring">Measuring…</string>
+    <string name="set_check_button">Run audio check</string>
+    <string name="set_check_auto">Check on engine start</string>
+    <string name="set_check_auto_desc">Optionally verifies engine every time it is enabled</string>
+    <string name="set_check_no_permission">Microphone permission required for audio check.</string>
+    <string name="set_verified">VERIFIED</string>
+    <string name="set_no_change">NO CHANGE</string>
+    <string name="set_result_delta">Δ %1$.1f dB</string>
+    <string name="set_result_reference">Ref %1$.1f dBFS · Processed %2$.1f dBFS</string>
+    <string name="set_diag_title">System Diagnostics</string>
+    <string name="set_diag_desc">DSP engine status, active sessions, tone generator and technical report.</string>
+    <string name="set_diag_open">Open diagnostics screen</string>
+
+    <string name="tone_parametric_title">Parametric Tone</string>
+    <string name="tone_presets_title">Tone Presets</string>
+</resources>
