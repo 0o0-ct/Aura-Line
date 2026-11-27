@@ -199,7 +199,7 @@ fun AdjustScreen(viewModel: AuraLineViewModel) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(340.dp),
+                    .height(360.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 Box(modifier = Modifier.weight(1.2f).fillMaxHeight()) {
@@ -246,7 +246,7 @@ fun AdjustScreen(viewModel: AuraLineViewModel) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(260.dp)
+                        .height(360.dp)
                 ) {
                     FadersRowView(
                         state = state,
@@ -739,14 +739,25 @@ private fun FadersRowView(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     state.bands.forEach { band ->
-                        val isSelected = band.id == selectedBandId
-                        val labelText = if (band.frequencyHz >= 1000f) {
-                            "%.1fk".format(band.frequencyHz / 1000f)
-                        } else {
-                            "${band.frequencyHz.toInt()}"
-                        }
+                        // key(band.id) + callbacks estables => arrastrar un fader no recompone los otros 24.
+                        key(band.id) {
+                            val isSelected = band.id == selectedBandId
+                            val labelText = if (band.frequencyHz >= 1000f) {
+                                "%.1fk".format(band.frequencyHz / 1000f)
+                            } else {
+                                "${band.frequencyHz.toInt()}"
+                            }
+                            val bandGainRange = remember(state.gainRangeDb) {
+                                -state.gainRangeDb..state.gainRangeDb
+                            }
+                            val onGainChange = remember(onSetBandGain, band.id) {
+                                { gain: Float -> onSetBandGain(band.id, gain) }
+                            }
+                            val onBandReset = remember(onResetBand, band.id) {
+                                { onResetBand(band.id) }
+                            }
 
-                        Column(
+                            Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier
@@ -775,23 +786,23 @@ private fun FadersRowView(
                             )
                             AuraBandFader(
                                 value = band.gainDb,
-                                valueRange = -state.gainRangeDb..state.gainRangeDb,
-                                onValueChange = { onSetBandGain(band.id, it) },
-                                onReset = { onResetBand(band.id) },
+                                valueRange = bandGainRange,
+                                onValueChange = onGainChange,
+                                onReset = onBandReset,
                                 label = labelText,
                                 onDragStart = onDragStart,
                                 onDragEnd = onDragEnd
                             )
-                            Text(
-                                text = labelText,
-                                color = if (isSelected) colors.accent else colors.textSecondary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1
-                            )
+                                Text(
+                                    text = labelText,
+                                    color = if (isSelected) colors.accent else colors.textSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
                         }
-
-                }
+                    }
                 // Línea de 0 dB a lo largo del banco
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val centerY = size.height / 2f

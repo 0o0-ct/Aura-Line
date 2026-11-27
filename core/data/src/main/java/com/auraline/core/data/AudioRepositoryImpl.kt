@@ -185,29 +185,8 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
     override fun getSettings(): AppSettings = _settings.value
 
     override fun saveState(state: EqualizerState) {
-        // Tiempo real: actualizar UI + motor de audio al instante...
         applyRuntime(state)
-        // ...y persistir a disco agrupado, fuera del hilo caliente (no frena el arrastre de faders).
-        schedulePersist()
-    }
-
-    private val persistScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
-
-    /** Hilo único: serializa las escrituras a disco para que nunca se reordenen. */
-    private val persistExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "auraline-persist").apply { isDaemon = true }
-    }
-
-    /**
-     * Persistencia agrupada: ráfagas de cambios (arrastrar un fader genera cientos de eventos
-     * por segundo) se colapsan en una sola escritura con el último estado, en segundo plano.
-     */
-    private fun schedulePersist() {
-        if (!persistScheduled.compareAndSet(false, true)) return
-        persistExecutor.execute {
-            persistScheduled.set(false)
-            runCatching { persistState(_state.value) }
-        }
+        persistState(state)
     }
 
     override fun saveSettings(settings: AppSettings) {
