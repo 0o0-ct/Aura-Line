@@ -1192,6 +1192,7 @@ fun ResponseCurve(
     val shape = RoundedCornerShape(18.dp)
     val haptic = hapticFeedback()
     val density = LocalDensity.current
+    val context = LocalContext.current
 
     val currentOnGainChange by rememberUpdatedState(onBandGainChange)
     val currentOnSelected by rememberUpdatedState(onBandSelected)
@@ -1213,7 +1214,10 @@ fun ResponseCurve(
     val axisTop = with(density) { 10.dp.toPx() }
     val axisBottom = with(density) { 22.dp.toPx() }
     val labelSize = with(density) { 11.sp.toPx() }
-    val labelPaint = remember { AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG) }
+    val labelTypeface = remember(context) { context.resources.getFont(R.font.dotgothic16) }
+    val labelPaint = remember(labelTypeface) {
+        AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply { typeface = labelTypeface }
+    }
 
     val frequencyTicks = listOf(20f, 50f, 100f, 200f, 500f, 1_000f, 2_000f, 5_000f, 10_000f, 20_000f)
     val dbTicks = listOf(-rangeDb, -rangeDb / 2f, 0f, rangeDb / 2f, rangeDb)

@@ -22,17 +22,8 @@ import androidx.compose.ui.unit.sp
 import com.auraline.core.ui.R
 import kotlin.math.pow
 
-/**
- * Fuente propia de AuraLine (Barlow, SIL Open Font License). Grotesca técnica
- * y estrecha, inspirada en rótulos de instrumentación: sustituye a Roboto.
- * Los textos numéricos usan cifras tabulares ("tnum") para que dB/Hz no bailen.
- */
-val AuraFontFamily = FontFamily(
-    Font(R.font.barlow_regular, FontWeight.Normal),
-    Font(R.font.barlow_medium, FontWeight.Medium),
-    Font(R.font.barlow_semibold, FontWeight.SemiBold),
-    Font(R.font.barlow_bold, FontWeight.Bold)
-)
+/** DotGothic16 (Fontworks, SIL Open Font License 1.1), para una estética dot-matrix. */
+val AuraFontFamily = FontFamily(Font(R.font.dotgothic16, FontWeight.Normal))
 
 private val TabularFigures = "tnum"
 
@@ -273,7 +264,12 @@ object AuraTheme {
         @Composable get() = LocalAuraColors.current
 }
 
+private val SystemTypography = Typography()
 private val AuraTypography = Typography(
+    displayLarge = SystemTypography.displayLarge.copy(fontFamily = AuraFontFamily),
+    displayMedium = SystemTypography.displayMedium.copy(fontFamily = AuraFontFamily),
+    displaySmall = SystemTypography.displaySmall.copy(fontFamily = AuraFontFamily),
+    headlineLarge = SystemTypography.headlineLarge.copy(fontFamily = AuraFontFamily),
     headlineMedium = TextStyle(
         fontFamily = AuraFontFamily,
         fontSize = 24.sp,
@@ -281,6 +277,7 @@ private val AuraTypography = Typography(
         letterSpacing = (-0.5).sp,
         fontFeatureSettings = TabularFigures
     ),
+    headlineSmall = SystemTypography.headlineSmall.copy(fontFamily = AuraFontFamily),
     titleLarge = TextStyle(
         fontFamily = AuraFontFamily,
         fontSize = 19.sp,
@@ -288,6 +285,7 @@ private val AuraTypography = Typography(
         letterSpacing = (-0.3).sp,
         fontFeatureSettings = TabularFigures
     ),
+    titleSmall = SystemTypography.titleSmall.copy(fontFamily = AuraFontFamily),
     titleMedium = TextStyle(
         fontFamily = AuraFontFamily,
         fontSize = 15.sp,
