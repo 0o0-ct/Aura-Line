@@ -75,6 +75,7 @@ import com.auraline.core.domain.LowSource
 import com.auraline.core.domain.PresetCategory
 import com.auraline.core.domain.PresetExporterImporter
 import com.auraline.core.domain.SourceCategory
+import com.auraline.core.audio.AuraLineSpectrum
 import com.auraline.core.domain.bandCenterHz
 import com.auraline.core.domain.bandRoleFor
 import com.auraline.core.domain.focusFor
@@ -139,21 +140,16 @@ fun EqualizerScreen(viewModel: AuraLineViewModel) {
         }
     }
     val range = state.gainRangeDb.coerceIn(6f, 36f)
-    val spectrum by com.auraline.core.audio.AuraLineSpectrum.levels.collectAsState()
+    val spectrum = AuraLineSpectrum.responseLevels
     val selectedFactory = FactoryPresets.firstOrNull { it.name == state.presetName }
     val perWindow = WindowSizes[windowSize]
     val pages = remember(bands, perWindow) { bands.chunked(perWindow) }
     val pagerState = rememberPagerState(pageCount = { pages.size.coerceAtLeast(1) })
 
-    DisposableEffect(state.motorEnabled) {
-        if (state.motorEnabled) {
-            com.auraline.core.audio.AuraLineSpectrum.start()
-        } else {
-            com.auraline.core.audio.AuraLineSpectrum.stop()
-        }
-        onDispose {
-            com.auraline.core.audio.AuraLineSpectrum.stop()
-        }
+    val spectrumOwner = remember { Any() }
+    DisposableEffect(spectrumOwner) {
+        AuraLineSpectrum.setConsumerActive(spectrumOwner, true)
+        onDispose { AuraLineSpectrum.setConsumerActive(spectrumOwner, false) }
     }
 
     LaunchedEffect(bands) {

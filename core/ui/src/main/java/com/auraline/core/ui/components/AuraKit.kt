@@ -524,7 +524,8 @@ private fun FineStepButton(label: String, onClick: () -> Unit) {
 fun AuraABButton(
     active: Boolean,
     onToggle: (Boolean) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
 ) {
     val colors = AuraTheme.colors
     val haptic = hapticFeedback()
@@ -535,7 +536,7 @@ fun AuraABButton(
 
     Row(
         modifier = modifier
-            .height(44.dp)
+            .height(if (compact) 36.dp else 44.dp)
             .clip(shape)
             .background(containerColor, shape)
             .border(1.dp, borderColor, shape)
@@ -547,19 +548,25 @@ fun AuraABButton(
                 role = Role.Button
                 stateDescription = if (active) "Bypass A/B activo (Señal plana)" else "Procesado activo"
             }
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = if (compact) 10.dp else 16.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 8.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(8.dp)
+                .size(if (compact) 6.dp else 8.dp)
                 .background(if (active) colors.warning else colors.positive, CircleShape)
         )
         Text(
-            text = if (active) "A/B: Señal Plana" else "A/B: Ecualizado",
+            text = if (compact) {
+                if (active) "A/B PLANO" else "A/B EQ"
+            } else if (active) {
+                "A/B: Señal Plana"
+            } else {
+                "A/B: Ecualizado"
+            },
             color = textColor,
-            fontSize = 13.sp,
+            fontSize = if (compact) 11.sp else 13.sp,
             fontWeight = FontWeight.Bold
         )
     }

@@ -4,7 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.database.ContentObserver
 import android.os.Handler
-import android.os.Looper
+import android.os.HandlerThread
 import android.provider.Settings
 import android.media.AudioManager
 import android.util.Log
@@ -100,10 +100,15 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
      * Los botones físicos de volumen no tocan nuestro estado: hay que escuchar el ajuste
      * del sistema para que la barra de la app refleje el volumen real.
      */
-    private val volumeObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+    private val volumeObserverThread = HandlerThread("AuraLineVolumeObserver").apply { start() }
+    private val volumeObserverHandler = Handler(volumeObserverThread.looper)
+    private val volumeObserver = object : ContentObserver(volumeObserverHandler) {
+        private val syncVolumeTask = Runnable { syncVolumeFromSystem() }
+
         override fun onChange(selfChange: Boolean) {
             super.onChange(selfChange)
-            syncVolumeFromSystem(force = true)
+            volumeObserverHandler.removeCallbacks(syncVolumeTask)
+            volumeObserverHandler.postDelayed(syncVolumeTask, 35L)
         }
     }
 
@@ -122,8 +127,8 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
 
         runCatching {
             appContext.contentResolver.registerContentObserver(
-                Settings.System.CONTENT_URI,
-                true,
+                Settings.System.getUriFor("volume_music"),
+                false,
                 volumeObserver
             )
         }
@@ -438,11 +443,10 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
     }
 
     /** Actualiza el estado cuando el volumen cambia desde fuera de la app. */
-    private fun syncVolumeFromSystem(force: Boolean) {
+    private fun syncVolumeFromSystem() {
         val current = _state.value
         if (!current.volume.linkedToSystem) return
         val percent = readSystemVolumePercent() ?: return
-        if (!force && kotlin.math.abs(percent - current.volume.percent) < 0.5f) return
         if (kotlin.math.abs(percent - current.volume.percent) < 0.5f) return
         _state.value = current.copy(volume = current.volume.copy(percent = percent))
         statePrefs.edit().putFloat("state_volume", percent).apply()

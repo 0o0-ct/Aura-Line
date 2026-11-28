@@ -155,6 +155,7 @@ object AuraLineEngine {
     private var lastComputedEqGrid: ComputedEqGrid? = null
     private val appliedEqGrids = HashMap<Int, AppliedEqGrid>()
     private val scheduled = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val spectrumOwner = Any()
 
     @Volatile
     private var selectedOutputDeviceId: Int = 0
@@ -406,7 +407,7 @@ object AuraLineEngine {
             releaseEffect(reverb)
             reverb = null
         }
-        if (state.motorEnabled) AuraLineSpectrum.start() else AuraLineSpectrum.stop()
+        AuraLineSpectrum.setConsumerActive(spectrumOwner, state.motorEnabled)
 
         // Sincronizar de forma atómica a todas las sesiones de reproductores activos
         sessionMap.values.forEach { node ->
@@ -1062,7 +1063,7 @@ object AuraLineEngine {
     }
 
     private fun releaseChain() {
-        AuraLineSpectrum.stop()
+        AuraLineSpectrum.setConsumerActive(spectrumOwner, false)
         releaseEffect(processing)
         processing = null
         processingBandCount = 0

@@ -30,6 +30,10 @@ object AuraLineSpectrum {
     private val _levels = MutableStateFlow(FloatArray(DEFAULT_BARS))
     val levels: StateFlow<FloatArray> = _levels.asStateFlow()
 
+    private val _responseLevels = MutableStateFlow(FloatArray(AuraLineSpectrumMath.DEFAULT_RESOLUTION))
+    /** Rejilla logarítmica calibrada, independiente de las bandas configuradas del ecualizador. */
+    val responseLevels: StateFlow<FloatArray> = _responseLevels.asStateFlow()
+
     private val _available = MutableStateFlow(true)
     /** false si el sistema no permite el analizador (sin permiso o sin soporte). */
     val available: StateFlow<Boolean> = _available.asStateFlow()
@@ -39,6 +43,9 @@ object AuraLineSpectrum {
 
     private var smoothed = FloatArray(DEFAULT_BARS)
     private var visualizer: Visualizer? = null
+    private val consumerLock = Any()
+    private val consumers = mutableSetOf<Any>()
+    private val legacyConsumer = Any()
 
     /** Cortes de banda del ecualizador: una barra por banda, alineada con la curva. */
     fun setBandEdges(cutoffs: FloatArray) {
@@ -48,11 +55,27 @@ object AuraLineSpectrum {
         _levels.value = FloatArray(bandEdges.size)
     }
 
-    fun start() {
-        // No reintentar en cada cambio de estado: si no está disponible, no generar spam por evento.
-        if (visualizer != null || !_available.value) return
+    /** Activa o libera un consumidor sin permitir que otro consumidor apague su analizador. */
+    fun setConsumerActive(owner: Any, active: Boolean) {
+        synchronized(consumerLock) {
+            if (active) {
+                if (consumers.add(owner) && visualizer == null) startVisualizer()
+            } else if (consumers.remove(owner) && consumers.isEmpty()) {
+                stopVisualizer()
+            }
+        }
+    }
+
+    /** Mantiene compatibilidad con consumidores antiguos que usan start/stop por pares. */
+    fun start() = setConsumerActive(legacyConsumer, true)
+
+    fun stop() = setConsumerActive(legacyConsumer, false)
+
+    private fun startVisualizer() {
+        var candidate: Visualizer? = null
         runCatching {
             val effect = Visualizer(0)
+            candidate = effect
             effect.captureSize = Visualizer.getCaptureSizeRange()[1]
             effect.setDataCaptureListener(
                 object : Visualizer.OnDataCaptureListener {
@@ -67,10 +90,14 @@ object AuraLineSpectrum {
                         fft: ByteArray?,
                         samplingRate: Int
                     ) {
-                        if (fft != null) _levels.value = computeBars(fft, samplingRate)
+                        if (fft != null) {
+                            _levels.value = computeBars(fft, samplingRate)
+                            val rateHz = if (samplingRate > 0) samplingRate / 1000f else 44_100f
+                            _responseLevels.value = AuraLineSpectrumMath.fftToLogSpectrum(fft, rateHz)
+                        }
                     }
                 },
-                Visualizer.getMaxCaptureRate() / 4,
+                Visualizer.getMaxCaptureRate(),
                 false,
                 true
             )
@@ -78,16 +105,18 @@ object AuraLineSpectrum {
             visualizer = effect
             _available.value = true
         }.onFailure {
+            runCatching { candidate?.release() }
             Log.w(TAG, "Analizador no disponible: ${it.message}")
             _available.value = false
         }
     }
 
-    fun stop() {
+    private fun stopVisualizer() {
         runCatching { visualizer?.enabled = false; visualizer?.release() }
         visualizer = null
         smoothed = FloatArray(bandEdges.size)
         _levels.value = FloatArray(bandEdges.size)
+        _responseLevels.value = FloatArray(AuraLineSpectrumMath.DEFAULT_RESOLUTION)
     }
 
     private fun computeBars(fft: ByteArray, samplingRate: Int): FloatArray {
