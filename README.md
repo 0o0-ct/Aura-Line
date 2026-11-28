@@ -1,16 +1,15 @@
-# 🎛️ AuraLine - Global Audio Equalizer for Android
+# 🎛️ AuraLine - Equalizador de sesiones de audio para Android
 
-**AuraLine** es una aplicación de ecualización y moldeado de sonido de alta fidelidad para Android (API 28+ / Android 9.0+) que permite controlar de forma profunda y en tiempo real todo el audio saliente del dispositivo desde una sola interfaz táctil moderna con diseño **Apple Neumorphism & Glassmorphism**.
+**AuraLine** es una aplicación de ecualización y moldeado de sonido para Android (API 28+) que controla en tiempo real sus efectos de audio desde una interfaz táctil **Apple Neumorphism & Glassmorphism**. Android no garantiza que un efecto de sesión 0 procese todo el audio de otras aplicaciones; el soporte depende del reproductor, la sesión que expone y el fabricante.
 
-Procesa la salida global del dispositivo con una cadena de efectos real (`DynamicsProcessing`) y permite comprobar con el micrófono que el efecto está actuando sobre la señal acústica, no solo que se haya podido instanciar.
+La ruta framework usa `DynamicsProcessing` en la sesión global y en sesiones anunciadas por reproductores compatibles. El modo opcional de captura usa `MediaProjection` con consentimiento del usuario y no es una inserción universal de sistema. Una medición con micrófono es orientativa y no confirma por sí sola el procesamiento de una reproducción externa.
 
 | Especificación | Detalle |
 |---|---|
-| **Versión** | 2.4.0 (versionCode 6) |
+| **Versión** | 4.1.0 |
 | **minSdk / targetSdk** | 28 / 35 (Android 9.0 – 15) |
-| **Lenguaje** | Kotlin 2.0.20 · Jetpack Compose |
+| **Lenguaje** | Kotlin · Jetpack Compose |
 | **Diseño** | Apple Neumorphism + Glassmorphism UI (30 paletas) |
-| **APK release** | ~3,4 MB con R8 optimizado |
 
 Capturas en [`docs/capturas`](docs/capturas). APKs compilados en [`dist/`](dist/).
 
@@ -21,7 +20,7 @@ Capturas en [`docs/capturas`](docs/capturas). APKs compilados en [`dist/`](dist/
 ### 🎚️ 1. Ventana de Ecualizador
 - **Preamplificador Máster (Preamp)**: Control de ganancia de entrada encapsulado en cápsula flotante con ganancia precisa.
 - **Ecualizador Gráfico de 20 a 25 Bandas**:
-  - Filtros independientes con cortes realizables para evitar bandas inactivas en `DynamicsProcessing`.
+  - Los faders conservan sus centros; `DynamicsProcessing` recibe una rejilla interna más densa, con cortes geométricos calculados desde la misma curva de respuesta.
   - Deslizadores fader verticales táctiles con manejador en cápsula extruida e indicación de nivel con código de color.
 - **Gráfica de Respuesta en Frecuencia**: Panel cóncavo en tiempo real con trazado de curva en cristal oscuro.
 - **Analizador de Espectro en Tiempo Real (RTA)**: 25 barras de ancho uniforme con ranuras físicas de canal (*meter wells*), degradado luminoso Apple neón y picos LED reactivos.
@@ -34,17 +33,17 @@ Capturas en [`docs/capturas`](docs/capturas). APKs compilados en [`dist/`](dist/
 - **Panel de Curva de Tono**: Previsualización instantánea en tiempo real de la respuesta de ecualización de tono.
 
 ### 🔘 3. Ventana de Efectos (Studio Rack)
-- **Cadena de Módulos con Bypass**: Conmutadores individuales para Ecualizador, Puerta de Ruido, Compresor Multibanda, Limitador True-Peak de salida y Reverb acústica FDN estéreo.
+- **Cadena de Módulos con Bypass**: Controles de EQ, dinámica y espacialidad; los efectos disponibles dependen del backend y de la sesión de audio.
 - **Puerta de Ruido / Expansor**: Umbral y ratio ajustables para silenciar siseos de fondo y ruido ambiente.
 - **Compresor Multibanda**: Umbral de compresión y recuperación transparente con visualización reactiva de reducción de ganancia (GR).
-- **Limitador True-Peak con Lookahead**: Techo calibrado a -0.1 dBFS con amortiguación de transitorios inter-sample para proteger DACs de salida.
-- **Reverberación de Entorno y Anchura Estéreo**: 8 salas acústicas calibradas y control de dimensión espacial M/S (Mid/Side).
+- **Limitador**: `DynamicsProcessing` usa el limitador del framework; el limitador True-Peak con lookahead pertenece al camino C++ nativo.
+- **Reverberación y anchura**: Efectos de sesión cuando el dispositivo los admite; la reverb FDN y el procesamiento M/S corresponden al motor nativo.
 
 ### ⚙️ 4. Ajustes y Personalización
 - **Barra de Navegación Flotante de Cápsula Única**: Dock flotante con elevación suave de 16 dp y eliminación total de capas dobles o bordes internos superpuestos.
 - **30 Paletas de Color Monocromáticas**: Paletas de alto contraste calibradas con renderizado fiel garantizado en Android 12-15 sin distorsión de Material You dinámico.
 - **Perfiles de Uso Automáticos**: Altavoz del móvil, auriculares con cable, auriculares Bluetooth (A2DP / LE Audio), altavoces externos y barras de sonido/5.1.
-- **Diagnóstico Acústico Objetivo**: Emisión de tonos duales (485 Hz y 1771 Hz) y medición por micrófono para verificar la ganancia real del DSP (+10 dB selectividad).
+- **Diagnóstico acústico**: Emisión de tonos y medición por micrófono para estimar la respuesta del altavoz; no demuestra que una app externa esté siendo procesada.
 - **Protección de Batería y Auto-arranque**: Configuración del servicio en primer plano y exención de optimización de batería en One UI / AOSP.
 
 Para más detalles técnicos, consulta el [Informe Técnico de Transformación Integral](docs/AURALINE_TRANSFORMATION_REPORT.md).
@@ -71,20 +70,22 @@ Para más detalles técnicos, consulta el [Informe Técnico de Transformación I
 
 ## 🛠️ Arquitectura Técnica y Motor DSP
 
-- **Motor Principal (`DynamicsProcessing`)**:
-  - Utiliza la API nativa de Android para ecualización paramétrica estéreo de bloque completo en la etapa `PreEQ` con asignación atómica por canal.
-- **Captura de Sesiones Globales (`AudioEffectSessionReceiver`)**:
-  - Intercepta eventos `ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION` emitidos por reproductores (Spotify, YouTube, Poweramp, etc.) y acopla el procesamiento dinámico al `audioSessionId` o a la mezcla global (sesión 0).
+- **Motor de sesiones (`DynamicsProcessing`)**:
+  - `AuraLineEngine` configura `PreEq`, MBC y limitador en la sesión 0 y en sesiones anunciadas por reproductores compatibles; `hasControl()` no prueba que una reproducción esté activa.
+- **Captura opcional (`CaptureAudioService`)**:
+  - Con consentimiento de `MediaProjection`, puede capturar usos permitidos y enviar PCM al motor nativo C++/Oboe. No procesa universalmente la mezcla del sistema.
+- **Rejilla EQ**:
+  - 25 faders visibles; hasta 64 intervalos internos en el Samsung `SM-G998U1` probado. En otros equipos el motor intenta densidades menores.
 - **Analizador de Espectro (`AuraLineSpectrum`)**:
   - `Visualizer` en tiempo real con normalización por trama contra el pico y caída balística suave (decay 0.82), emitiendo una barra por cada una de las 25 bandas del ecualizador.
 - **Servicio en Primer Plano (`AudioForegroundService`)**:
-  - Servicio `mediaPlayback` con notificación persistente y controles rápidos para garantizar que el sistema no interrumpa el motor.
+  - Mantiene el proceso y recibe broadcasts de sesiones; no captura por sí solo el audio de otras apps.
 
 ---
 
 ## 🚀 Tecnologías Utilizadas
 
-- **Lenguaje**: Kotlin 100% (2.0.20)
+- **Lenguajes**: Kotlin para app y framework; C++/JNI para el DSP nativo opcional.
 - **UI Framework**: Jetpack Compose con renderizado directo en Canvas (`drawRoundRect`, `drawPath`, degradados verticales).
 - **Estilo Visual**: Apple Neumorphism & Glassmorphism UI.
 - **Arquitectura**: Clean Architecture modularizada.

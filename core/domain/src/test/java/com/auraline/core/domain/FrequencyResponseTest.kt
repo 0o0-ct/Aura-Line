@@ -52,7 +52,7 @@ class FrequencyResponseTest {
     }
 
     @Test
-    fun androidDynamicsResponseUsesCutoffBandsWithoutBiquadOverlap() {
+    fun androidResponseUsesTheSameCenteredBiquadCurveAsTheAudioTarget() {
         val boosted = bands.mapIndexed { index, band ->
             if (index == 10) band.copy(gainDb = 12f) else band.copy(gainDb = 0f)
         }
@@ -63,9 +63,81 @@ class FrequencyResponseTest {
             tone = ToneControls(bands = emptyList(), subDb = 0f, bassDb = 0f, midDb = 0f, trebleDb = 0f)
         )
         val snapshot = FrequencyResponse.snapshot(state, boosted, 48_000, false)
+        val nextFrequency = Math.nextUp(boosted[10].frequencyHz)
 
         assertEquals(12f, snapshot.gainAt(boosted[10].frequencyHz), 0.001f)
-        assertEquals(0f, snapshot.gainAt(Math.nextUp(boosted[10].frequencyHz)), 0.001f)
+        assertEquals(
+            FrequencyResponse.peakingMagnitudeDb(nextFrequency, boosted[10].frequencyHz, 12f, boosted[10].q, 48_000f),
+            snapshot.gainAt(nextFrequency),
+            0.001f
+        )
+    }
+
+    @Test
+    fun androidResponseMatchesTheCenteredParametricCurveBetweenFaders() {
+        val target = bands[10]
+        val boosted = bands.mapIndexed { index, band ->
+            if (index == 10) band.copy(gainDb = 6f) else band.copy(gainDb = 0f)
+        }
+        val neutralFilters = EqFilters(
+            hpfEnabled = false,
+            lpfEnabled = false,
+            lowShelfEnabled = false,
+            highShelfEnabled = false
+        )
+        val state = EqualizerState(
+            bands = boosted,
+            filters = neutralFilters,
+            tone = ToneControls(bands = emptyList()),
+            autoPreamp = false
+        )
+        val snapshot = FrequencyResponse.snapshot(state, boosted, 48_000, false)
+        val probeHz = 300f
+        val expected = FrequencyResponse.peakingMagnitudeDb(
+            frequencyHz = probeHz,
+            centerHz = target.frequencyHz,
+            gainDb = 6f,
+            q = target.q,
+            sampleRateHz = 48_000f
+        )
+
+        assertEquals(expected, snapshot.gainAt(probeHz), 0.05f)
+    }
+
+    @Test
+    fun androidHighDensityGridSamplesTheSharedCurveAtGeometricBandCenters() {
+        val centersHz = listOf(63f, 200f, 1_125f, 6_325f)
+
+        centersHz.forEach { centerHz ->
+            val targetIndex = bands.indices.minByOrNull {
+                kotlin.math.abs(bands[it].frequencyHz - centerHz)
+            } ?: error("No hay banda para $centerHz Hz")
+            val boosted = bands.mapIndexed { index, band ->
+                if (index == targetIndex) band.copy(gainDb = 6f) else band.copy(gainDb = 0f)
+            }
+            val state = EqualizerState(
+                bands = boosted,
+                autoPreamp = false,
+                filters = EqFilters(hpfEnabled = false, lpfEnabled = false),
+                tone = ToneControls(bands = emptyList())
+            )
+            val grid = FrequencyResponse.androidPreEqGrid(state, 64, 48_000f)
+            val sampledBand = grid.minByOrNull { kotlin.math.abs(it.centerFrequencyHz - centerHz) }
+                ?: error("La rejilla Android está vacía")
+            val expected = FrequencyResponse.curveGainDb(state, centerHz, 48_000f)
+
+            assertEquals(expected, sampledBand.gainDb, 0.5f)
+            assertEquals(20_000f, grid.last().cutoffFrequencyHz, 0.01f)
+        }
+    }
+
+    @Test
+    fun displayedBandCutoffsAreGeometricMidpointsAndEndAtTwentyKilohertz() {
+        val cutoffs = FrequencyResponse.bandCutoffsForCenters(bands.map { it.frequencyHz })
+
+        assertEquals(kotlin.math.sqrt(47f * 63f), cutoffs[3], 0.01f)
+        assertEquals(kotlin.math.sqrt(63f * 84f), cutoffs[4], 0.01f)
+        assertEquals(20_000f, cutoffs.last(), 0.01f)
     }
 
     @Test
@@ -237,9 +309,39 @@ class FrequencyResponseTest {
         val state = EqualizerState(bands = bands)
         val snapshot = FrequencyResponse.snapshot(state, bands, 48_000, false)
 
-        // HPF por defecto (25 Hz): -12 * (1 - 20/25) = -2.4 dB a 20 Hz.
-        assertEquals(-2.4f, FrequencyResponse.auxiliaryFilterGainDb(state.filters, 20f), 0.01f)
+        // A 20 Hz, el HPF Butterworth de 2.º orden a 25 Hz atenúa aproximadamente 5.37 dB.
+        assertEquals(-5.37f, FrequencyResponse.auxiliaryFilterGainDb(state.filters, 20f), 0.05f)
         assertTrue(snapshot.gainAt(20f) < -1f)
+    }
+
+    @Test
+    fun auxiliaryPassFiltersUseTheirDeclaredCutoffAndButterworthSlope() {
+        val filters = EqFilters(hpfEnabled = true, hpfCutoffHz = 100f, lpfEnabled = false)
+
+        assertEquals(-3.01f, FrequencyResponse.auxiliaryFilterGainDb(filters, 100f), 0.05f)
+        assertTrue(FrequencyResponse.auxiliaryFilterGainDb(filters, 50f) < -11f)
+        assertEquals(
+            -3.01f,
+            FrequencyResponse.auxiliaryFilterGainDb(
+                filters.copy(hpfEnabled = false, lpfEnabled = true, lpfCutoffHz = 8_000f),
+                8_000f
+            ),
+            0.05f
+        )
+    }
+
+    @Test
+    fun parametricShelfIsHalfItsGainAtTheRbjCornerFrequency() {
+        val filters = EqFilters(
+            hpfEnabled = false,
+            lpfEnabled = false,
+            lowShelfEnabled = true,
+            lowShelfHz = 200f,
+            lowShelfGainDb = 8f,
+            highShelfEnabled = false
+        )
+
+        assertEquals(4f, FrequencyResponse.auxiliaryFilterGainDb(filters, 200f), 0.05f)
     }
 
     @Test

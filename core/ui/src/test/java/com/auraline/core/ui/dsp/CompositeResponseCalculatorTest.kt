@@ -1,15 +1,17 @@
 package com.auraline.core.ui.dsp
 
 import com.auraline.core.domain.EqualizerState
+import com.auraline.core.domain.FrequencyResponse
 import com.auraline.core.domain.generateEqualizerBands
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.abs
 
 class CompositeResponseCalculatorTest {
 
     @Test
-    fun preampAndQuickToneControlsDoNotChangeTheDisplayedCurve() {
+    fun displayedCurveMatchesSharedSnapshotIncludingPreampAndQuickTone() {
         val bands = generateEqualizerBands(25)
         val neutral = EqualizerState(bands = bands)
         val adjusted = neutral.copy(
@@ -31,13 +33,20 @@ class CompositeResponseCalculatorTest {
             )
         )
 
+        val sharedSnapshot = FrequencyResponse.snapshot(adjusted, bands, 48_000, false)
+        var changedCurve = false
         listOf(30f, 100f, 1_000f, 8_000f, 16_000f).forEach { frequencyHz ->
+            val displayed = CompositeResponseCalculator.calculateResponseDb(adjusted, frequencyHz)
             assertEquals(
-                CompositeResponseCalculator.calculateResponseDb(neutral, frequencyHz),
-                CompositeResponseCalculator.calculateResponseDb(adjusted, frequencyHz),
+                sharedSnapshot.gainAt(frequencyHz),
+                displayed,
                 0.001f
             )
+            changedCurve = changedCurve || abs(
+                displayed - CompositeResponseCalculator.calculateResponseDb(neutral, frequencyHz)
+            ) > 1f
         }
+        assertTrue("El tono y el preamp deben ser visibles en la curva", changedCurve)
     }
 
     @Test

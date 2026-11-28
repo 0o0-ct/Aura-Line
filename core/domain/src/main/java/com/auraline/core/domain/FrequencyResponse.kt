@@ -3,22 +3,20 @@ package com.auraline.core.domain
 import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.max
+import kotlin.math.sqrt
 
 /**
- * Modelo estático de la respuesta que realmente aplica el motor audible
- * (`AuraLineEngine.applyToDynamicsProcessing`) en el PreEq de `DynamicsProcessing`.
+ * Curva objetivo estática compartida por la UI, el headroom y el PreEq de Android.
  *
- * La UI dibuja este modelo para que la curva diga la verdad: incluye preamp con
- * headroom automático, las 25 bandas, los filtros auxiliares (HPF/LPF/shelves),
- * el tono paramétrico y el refuerzo de sub-bajo, además del bypass A/B.
+ * El motor muestrea esta curva en el centro de una rejilla adaptativa de bandas;
+ * el gráfico conserva la curva continua y el audio la aproxima por intervalos.
+ * Incluye las bandas visibles, filtros auxiliares, tono, sub-bajo y bypass A/B.
  *
  * Los módulos dinámicos (compresor, puerta, limitador y reverb) dependen del
  * nivel de la señal, por lo que no tienen una respuesta en frecuencia estática
  * y no se dibujan como curva. La UI lo indica explícitamente.
  *
- * Las fórmulas son un espejo de `AuraLineEngine`: si se cambian allí, deben
- * cambiarse aquí y viceversa. Los tests de `FrequencyResponseTest` protegen
- * esa equivalencia.
+ * Los tests de `FrequencyResponseTest` protegen la curva y el muestreo compartidos.
  */
 object FrequencyResponse {
     enum class ResponseModel {
@@ -33,119 +31,193 @@ object FrequencyResponse {
     private const val MAX_BAND_GAIN_DB = 48f
     private const val BLUETOOTH_SAFE_BOOST_DB = 14f
 
-    private fun toneOffset(state: EqualizerState, centerHz: Float): Float {
-        val raw = when {
-            centerHz <= state.tone.bassFrequencyHz -> state.tone.bassDb
-            centerHz >= state.tone.trebleFrequencyHz -> state.tone.trebleDb
-            else -> state.tone.midDb
-        }
-        return raw.coerceIn(-MAX_BAND_GAIN_DB, MAX_BAND_GAIN_DB)
+    private data class Biquad(
+        val b0: Double,
+        val b1: Double,
+        val b2: Double,
+        val a0: Double,
+        val a1: Double,
+        val a2: Double
+    )
+
+    private fun biquadMagnitudeDb(frequencyHz: Float, sampleRateHz: Float, filter: Biquad): Float {
+        val fs = if (sampleRateHz > 1_000f) sampleRateHz else 48_000f
+        val frequency = frequencyHz.coerceIn(1f, fs * 0.49f)
+        val w = 2.0 * Math.PI * frequency / fs
+        val cosW = Math.cos(w)
+        val cos2W = Math.cos(2.0 * w)
+        val sinW = Math.sin(w)
+        val sin2W = Math.sin(2.0 * w)
+        val numReal = (filter.b0 + filter.b1 * cosW + filter.b2 * cos2W) / filter.a0
+        val numImag = (-filter.b1 * sinW - filter.b2 * sin2W) / filter.a0
+        val denReal = (filter.a0 + filter.a1 * cosW + filter.a2 * cos2W) / filter.a0
+        val denImag = (-filter.a1 * sinW - filter.a2 * sin2W) / filter.a0
+        val numerator = numReal * numReal + numImag * numImag
+        val denominator = denReal * denReal + denImag * denImag
+        if (denominator < 1e-12) return 0f
+        return (10.0 * Math.log10(max(numerator / denominator, 1e-12))).toFloat()
     }
 
-    private fun subBoostAt(state: EqualizerState, centerHz: Float): Float {
-        val sub = state.tone.subDb
-        if (sub == 0f || centerHz > 100f) return 0f
-        val cutoff = state.tone.subCutoffHz.coerceIn(20f, 100f)
-        val shaped = when {
-            centerHz <= cutoff -> sub
-            else -> sub * (1f - (centerHz - cutoff) / (100f - cutoff))
+    private fun shelfMagnitudeDb(
+        frequencyHz: Float,
+        centerHz: Float,
+        gainDb: Float,
+        q: Float,
+        sampleRateHz: Float,
+        lowShelf: Boolean
+    ): Float {
+        if (abs(gainDb) < 0.05f) return 0f
+        val fs = if (sampleRateHz > 1_000f) sampleRateHz else 48_000f
+        val f0 = centerHz.coerceIn(10f, fs * 0.49f)
+        val a = Math.pow(10.0, gainDb / 40.0)
+        val w0 = 2.0 * Math.PI * f0 / fs
+        val cosW0 = Math.cos(w0)
+        val sinW0 = Math.sin(w0)
+        val slope = (1.0 / (2.0 * q.coerceIn(0.1f, 10f).let { it * it }))
+            .coerceIn(0.1, 2.0)
+        val alpha = sinW0 / 2.0 * kotlin.math.sqrt(
+            ((a + 1.0 / a) * (1.0 / slope - 1.0) + 2.0).coerceAtLeast(0.0)
+        )
+        val beta = 2.0 * kotlin.math.sqrt(a) * alpha
+        val filter = if (lowShelf) {
+            Biquad(
+                a * ((a + 1.0) - (a - 1.0) * cosW0 + beta),
+                2.0 * a * ((a - 1.0) - (a + 1.0) * cosW0),
+                a * ((a + 1.0) - (a - 1.0) * cosW0 - beta),
+                (a + 1.0) + (a - 1.0) * cosW0 + beta,
+                -2.0 * ((a - 1.0) + (a + 1.0) * cosW0),
+                (a + 1.0) + (a - 1.0) * cosW0 - beta
+            )
+        } else {
+            Biquad(
+                a * ((a + 1.0) + (a - 1.0) * cosW0 + beta),
+                -2.0 * a * ((a - 1.0) + (a + 1.0) * cosW0),
+                a * ((a + 1.0) + (a - 1.0) * cosW0 - beta),
+                (a + 1.0) - (a - 1.0) * cosW0 + beta,
+                2.0 * ((a - 1.0) - (a + 1.0) * cosW0),
+                (a + 1.0) - (a - 1.0) * cosW0 - beta
+            )
         }
-        return shaped.coerceIn(-MAX_BAND_GAIN_DB, MAX_BAND_GAIN_DB)
+        return biquadMagnitudeDb(frequencyHz, fs, filter)
     }
 
-    /** Refuerzo del sub-bajo: el mismo patrón que el motor audible. */
-    fun subBoostDb(state: EqualizerState, centerHz: Float): Float = subBoostAt(state, centerHz)
+    private fun passFilterMagnitudeDb(
+        frequencyHz: Float,
+        cutoffHz: Float,
+        q: Float,
+        sampleRateHz: Float,
+        highPass: Boolean
+    ): Float {
+        val fs = if (sampleRateHz > 1_000f) sampleRateHz else 48_000f
+        val f0 = cutoffHz.coerceIn(10f, fs * 0.49f)
+        val w0 = 2.0 * Math.PI * f0 / fs
+        val cosW0 = Math.cos(w0)
+        val alpha = Math.sin(w0) / (2.0 * q.coerceIn(0.1f, 20f))
+        val filter = if (highPass) {
+            Biquad(
+                (1.0 + cosW0) / 2.0,
+                -(1.0 + cosW0),
+                (1.0 + cosW0) / 2.0,
+                1.0 + alpha,
+                -2.0 * cosW0,
+                1.0 - alpha
+            )
+        } else {
+            Biquad(
+                (1.0 - cosW0) / 2.0,
+                1.0 - cosW0,
+                (1.0 - cosW0) / 2.0,
+                1.0 + alpha,
+                -2.0 * cosW0,
+                1.0 - alpha
+            )
+        }
+        return biquadMagnitudeDb(frequencyHz, fs, filter)
+    }
 
-    /** Filtros auxiliares (HPF, LPF y estanterías) plegados en la rejilla de bandas. */
-    fun auxiliaryFilterGainDb(filters: EqFilters, centerHz: Float): Float {
-        if (centerHz <= 0f) return 0f
+    /** Filtros auxiliares calculados con biquads RBJ y Q Butterworth para HPF/LPF. */
+    fun auxiliaryFilterGainDb(
+        filters: EqFilters,
+        frequencyHz: Float,
+        sampleRateHz: Float = 48_000f
+    ): Float {
+        if (frequencyHz <= 0f) return 0f
         var gain = 0f
-
         if (filters.lowShelfEnabled && filters.lowShelfGainDb != 0f) {
-            val f0 = filters.lowShelfHz.coerceIn(20f, 1000f)
-            gain += if (centerHz <= f0) {
-                filters.lowShelfGainDb
-            } else {
-                val ratio = centerHz / f0
-                filters.lowShelfGainDb / (1f + (ratio - 1f) * (ratio - 1f) * 2f)
-            }
+            gain += shelfMagnitudeDb(
+                frequencyHz,
+                filters.lowShelfHz,
+                filters.lowShelfGainDb,
+                q = 0.707f,
+                sampleRateHz = sampleRateHz,
+                lowShelf = true
+            )
         }
-
         if (filters.highShelfEnabled && filters.highShelfGainDb != 0f) {
-            val f0 = filters.highShelfHz.coerceIn(1000f, 20_000f)
-            gain += if (centerHz >= f0) {
-                filters.highShelfGainDb
-            } else {
-                val ratio = f0 / centerHz.coerceAtLeast(10f)
-                filters.highShelfGainDb / (1f + (ratio - 1f) * (ratio - 1f) * 2f)
-            }
+            gain += shelfMagnitudeDb(
+                frequencyHz,
+                filters.highShelfHz,
+                filters.highShelfGainDb,
+                q = 0.707f,
+                sampleRateHz = sampleRateHz,
+                lowShelf = false
+            )
         }
-
-        if (filters.hpfEnabled && centerHz < filters.hpfCutoffHz) {
-            gain -= 12f * (1f - centerHz / filters.hpfCutoffHz.coerceAtLeast(10f))
+        if (filters.hpfEnabled) {
+            gain += passFilterMagnitudeDb(frequencyHz, filters.hpfCutoffHz, 0.707f, sampleRateHz, highPass = true)
         }
-
-        if (filters.lpfEnabled && centerHz > filters.lpfCutoffHz) {
-            gain -= 12f * (1f - filters.lpfCutoffHz.coerceAtLeast(1000f) / centerHz)
+        if (filters.lpfEnabled) {
+            gain += passFilterMagnitudeDb(frequencyHz, filters.lpfCutoffHz, 0.707f, sampleRateHz, highPass = false)
         }
-
         return gain.coerceIn(-MAX_BAND_GAIN_DB, MAX_BAND_GAIN_DB)
     }
 
-    /** Tono paramétrico + sub-bajo, tal como lo aplica el PreEq. */
-    fun parametricToneGainDb(tone: ToneControls, centerHz: Float): Float {
+    /** Respuesta de tono: filtros paramétricos RBJ o controles rápidos con transiciones suaves. */
+    fun parametricToneGainDb(
+        tone: ToneControls,
+        frequencyHz: Float,
+        sampleRateHz: Float = 48_000f
+    ): Float {
         if (tone.bands.isEmpty()) {
-            return toneOffset(tone.asState(), centerHz) + subBoostAt(tone.asState(), centerHz)
+            val lowHz = tone.bassFrequencyHz.coerceIn(MIN_HZ, 1_000f)
+            val highHz = tone.trebleFrequencyHz.coerceIn(lowHz + 50f, MAX_HZ)
+            val midHz = sqrt(lowHz * highHz)
+            val midQ = (midHz / (highHz - lowHz)).coerceIn(0.1f, 20f)
+            return (
+                shelfMagnitudeDb(frequencyHz, tone.subCutoffHz, tone.subDb, 0.707f, sampleRateHz, true) +
+                    shelfMagnitudeDb(frequencyHz, lowHz, tone.bassDb, 0.707f, sampleRateHz, true) +
+                    peakingMagnitudeDb(frequencyHz, midHz, tone.midDb, midQ, sampleRateHz) +
+                    shelfMagnitudeDb(frequencyHz, highHz, tone.trebleDb, 0.707f, sampleRateHz, false)
+                ).coerceIn(-MAX_BAND_GAIN_DB, MAX_BAND_GAIN_DB)
         }
+
         var toneGain = 0f
-        for (tb in tone.bands) {
-            if (!tb.enabled) continue
-            val f = tb.frequencyHz.coerceAtLeast(10f)
-            val g = tb.gainDb
-            val q = tb.q.coerceAtLeast(0.1f)
-            when (tb.filterType) {
-                "LOW_SHELF" -> {
-                    if (centerHz <= f) {
-                        toneGain += g
-                    } else {
-                        val ratio = centerHz / f
-                        toneGain += g / (1f + (ratio - 1f) * (ratio - 1f) * q)
-                    }
-                }
-                "HIGH_SHELF" -> {
-                    if (centerHz >= f) {
-                        toneGain += g
-                    } else {
-                        val ratio = f / centerHz.coerceAtLeast(10f)
-                        toneGain += g / (1f + (ratio - 1f) * (ratio - 1f) * q)
-                    }
-                }
-                "NOTCH" -> {
-                    val octaveDist = abs(ln(centerHz.coerceAtLeast(10f) / f) / ln(2f))
-                    if (octaveDist < 0.25f) toneGain -= abs(g)
-                }
-                "HIGH_PASS" -> {
-                    if (centerHz < f) {
-                        toneGain -= abs(g) * (1f - centerHz / f).coerceIn(0f, 1f)
-                    }
-                }
-                "LOW_PASS" -> {
-                    if (centerHz > f) {
-                        toneGain -= abs(g) * (f / centerHz).coerceIn(0f, 1f)
-                    }
-                }
-                else -> {
-                    val octaveDist = abs(ln(centerHz.coerceAtLeast(10f) / f) / ln(2f))
-                    val weighting = 1f + (octaveDist * q * 2.0f).let { it * it }
-                    toneGain += g / weighting
-                }
+        for (band in tone.bands) {
+            if (!band.enabled) continue
+            val frequency = band.frequencyHz.coerceIn(10f, sampleRateHz * 0.49f)
+            val q = band.q.coerceIn(0.1f, 20f)
+            toneGain += when (band.filterType) {
+                "LOW_SHELF" -> shelfMagnitudeDb(frequencyHz, frequency, band.gainDb, q, sampleRateHz, true)
+                "HIGH_SHELF" -> shelfMagnitudeDb(frequencyHz, frequency, band.gainDb, q, sampleRateHz, false)
+                "HIGH_PASS" -> passFilterMagnitudeDb(frequencyHz, frequency, q, sampleRateHz, highPass = true)
+                "LOW_PASS" -> passFilterMagnitudeDb(frequencyHz, frequency, q, sampleRateHz, highPass = false)
+                "NOTCH" -> peakingMagnitudeDb(frequencyHz, frequency, -abs(band.gainDb), q, sampleRateHz)
+                else -> peakingMagnitudeDb(frequencyHz, frequency, band.gainDb, q, sampleRateHz)
             }
         }
-        toneGain += subBoostAt(tone.asState(), centerHz)
         return toneGain.coerceIn(-MAX_BAND_GAIN_DB, MAX_BAND_GAIN_DB)
     }
 
-    private fun ToneControls.asState(): EqualizerState = EqualizerState(tone = this)
+    /** Refuerzo sub-bajo consultado por frecuencia, con estantería RBJ real. */
+    fun subBoostDb(state: EqualizerState, frequencyHz: Float): Float =
+        shelfMagnitudeDb(
+            frequencyHz,
+            state.tone.subCutoffHz,
+            state.tone.subDb,
+            0.707f,
+            48_000f,
+            lowShelf = true
+        )
 
     /** Ganancia final de una banda del PreEq (base + filtros + tono). */
     fun preEqBandGainDb(
@@ -159,6 +231,99 @@ object FrequencyResponse {
         val filters = if (eqActive) auxiliaryFilterGainDb(state.filters, centerHz) else 0f
         val base = if (eqActive) bandGainDb else 0f
         return (base + filters + tone).coerceIn(-MAX_BAND_GAIN_DB, MAX_BAND_GAIN_DB)
+    }
+
+    /** Respuesta EQ continua compartida por el gráfico y los backends de audio. */
+    fun curveGainDb(state: EqualizerState, frequencyHz: Float, sampleRateHz: Float): Float {
+        if (state.bypass || frequencyHz <= 0f) return 0f
+        val fs = if (sampleRateHz > 1_000f) sampleRateHz else 48_000f
+        val frequency = frequencyHz.coerceIn(MIN_HZ, minOf(MAX_HZ, fs * 0.49f))
+        val eqActive = state.modules.equalizer
+        var gain = 0.0
+
+        if (eqActive) {
+            for (band in activeBands(state, state.bands)) {
+                if (!band.enabled) continue
+                gain += peakingMagnitudeDb(
+                    frequencyHz = frequency,
+                    centerHz = band.frequencyHz,
+                    gainDb = band.gainDb,
+                    q = band.q,
+                    sampleRateHz = fs
+                ).toDouble()
+            }
+            gain += auxiliaryFilterGainDb(state.filters, frequency, fs).toDouble()
+        }
+
+        gain += parametricToneGainDb(state.tone, frequency, fs).toDouble()
+        return gain.toFloat().coerceIn(-MAX_BAND_GAIN_DB, MAX_BAND_GAIN_DB)
+    }
+
+    data class DynamicsProcessingBand(
+        val cutoffFrequencyHz: Float,
+        val centerFrequencyHz: Float,
+        val gainDb: Float
+    )
+
+    /** Rejilla densa para PreEq: cada banda muestrea la curva en el centro de su intervalo. */
+    fun androidPreEqGrid(
+        state: EqualizerState,
+        bandCount: Int,
+        sampleRateHz: Float
+    ): List<DynamicsProcessingBand> {
+        val count = bandCount.coerceAtLeast(1)
+        val fs = if (sampleRateHz > 1_000f) sampleRateHz else 48_000f
+        val maxHz = minOf(MAX_HZ, fs * 0.49f)
+        val ratio = Math.pow((maxHz / MIN_HZ).toDouble(), 1.0 / count)
+        var lowerHz = MIN_HZ
+
+        return List(count) { index ->
+            val cutoffHz = if (index == count - 1) {
+                maxHz
+            } else {
+                (MIN_HZ * Math.pow(ratio, (index + 1).toDouble())).toFloat()
+            }
+            val centerHz = sqrt(lowerHz * cutoffHz)
+            val band = DynamicsProcessingBand(
+                cutoffFrequencyHz = cutoffHz,
+                centerFrequencyHz = centerHz,
+                gainDb = curveGainDb(state, centerHz, fs)
+            )
+            lowerHz = cutoffHz
+            band
+        }
+    }
+
+    /** Corte superior de cada banda visible, centrado entre los dos faders vecinos. */
+    fun bandCutoffsForCenters(centersHz: List<Float>): FloatArray {
+        return FloatArray(centersHz.size) { index ->
+            if (index == centersHz.lastIndex) {
+                MAX_HZ
+            } else {
+                sqrt(
+                    centersHz[index].coerceIn(MIN_HZ, MAX_HZ) *
+                        centersHz[index + 1].coerceIn(MIN_HZ, MAX_HZ)
+                ).coerceIn(MIN_HZ, MAX_HZ)
+            }
+        }
+    }
+
+    /** Pico positivo muestreado de la misma curva que consume el PreEq y dibuja la UI. */
+    fun peakCurveBoostDb(state: EqualizerState, sampleRateHz: Float): Float {
+        if (state.bypass) return 0f
+        val fs = if (sampleRateHz > 1_000f) sampleRateHz else 48_000f
+        val maxHz = minOf(MAX_HZ, fs * 0.49f)
+        var peak = 0f
+        val steps = 1_024
+        for (step in 0..steps) {
+            val fraction = step.toDouble() / steps
+            val frequency = (MIN_HZ * Math.pow((maxHz / MIN_HZ).toDouble(), fraction)).toFloat()
+            peak = max(peak, curveGainDb(state, frequency, fs))
+        }
+        for (band in activeBands(state, state.bands)) {
+            peak = max(peak, curveGainDb(state, band.frequencyHz, fs))
+        }
+        return peak.coerceAtLeast(0f)
     }
 
     /** Bandas que el motor activa para `numBands`, completando entradas ausentes con la rejilla base. */
@@ -249,6 +414,7 @@ object FrequencyResponse {
     }
 
     /** Ganancia global de entrada: preamp manual menos headroom, aplicado una sola vez. */
+    @Suppress("UNUSED_PARAMETER")
     fun flatGainDb(
         state: EqualizerState,
         gainsDb: FloatArray,
@@ -257,12 +423,7 @@ object FrequencyResponse {
         sampleRateHz: Float = 48_000f
     ): Float {
         if (state.bypass) return 0f
-        val peak = peakResponseBoostDb(
-            gainsDb,
-            activeBands(state, state.bands),
-            sampleRateHz,
-            responseModel
-        )
+        val peak = peakCurveBoostDb(state, sampleRateHz)
         return (state.preampDb - headroomDb(state, peak, isBluetooth)).coerceIn(-60f, 36f)
     }
 
@@ -316,10 +477,14 @@ object FrequencyResponse {
         val gainsDb: FloatArray,
         val flatDb: Float,
         val sampleRateHz: Float,
-        val responseModel: ResponseModel = ResponseModel.ANDROID_DYNAMICS_PROCESSING
+        val responseModel: ResponseModel = ResponseModel.ANDROID_DYNAMICS_PROCESSING,
+        val sourceState: EqualizerState? = null
     ) {
         /** Ganancia total (dB) a una frecuencia dada. */
         fun gainAt(frequencyHz: Float): Float {
+            sourceState?.let { state ->
+                return flatDb + curveGainDb(state, frequencyHz, sampleRateHz)
+            }
             val equalizerGain = when (responseModel) {
                 ResponseModel.ANDROID_DYNAMICS_PROCESSING -> {
                     val bandIndex = bands.indexOfFirst { frequencyHz <= it.frequencyHz }
@@ -351,13 +516,18 @@ object FrequencyResponse {
         responseModel: ResponseModel = ResponseModel.ANDROID_DYNAMICS_PROCESSING
     ): Snapshot {
         val activeBands = activeBands(state, bands)
-        val gains = effectiveBandGains(state, activeBands)
+        val responseState = state.copy(bands = activeBands)
+        val responseSampleRate = if (sampleRateHz > 1000) sampleRateHz.toFloat() else 48_000f
+        val gains = FloatArray(activeBands.size) { index ->
+            curveGainDb(responseState, activeBands[index].frequencyHz, responseSampleRate)
+        }
         return Snapshot(
             bands = activeBands,
             gainsDb = gains,
-            flatDb = flatGainDb(state, gains, isBluetooth, responseModel, sampleRateHz.toFloat()),
-            sampleRateHz = if (sampleRateHz > 1000) sampleRateHz.toFloat() else 48_000f,
-            responseModel = responseModel
+            flatDb = flatGainDb(responseState, gains, isBluetooth, responseModel, responseSampleRate),
+            sampleRateHz = responseSampleRate,
+            responseModel = responseModel,
+            sourceState = responseState
         )
     }
 

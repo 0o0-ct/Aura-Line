@@ -8,9 +8,8 @@ import kotlin.math.pow
 /**
  * Calculador de la curva del ecualizador gráfico para la interfaz de usuario.
  *
- * La curva incluye las bandas gráficas, los filtros auxiliares y el headroom automático
- * derivado de esos ajustes. El preamp manual y los controles rápidos de tono son ajustes
- * independientes y no alteran esta gráfica, aunque siguen aplicándose al audio.
+ * La curva delega en el modelo compartido de dominio: bandas, filtros, tono, preamp,
+ * headroom y bypass usan la misma respuesta que se muestrea para el PreEq Android.
  */
 object CompositeResponseCalculator {
 
@@ -24,29 +23,14 @@ object CompositeResponseCalculator {
         isBluetooth: Boolean = false,
         responseModel: FrequencyResponse.ResponseModel = FrequencyResponse.ResponseModel.ANDROID_DYNAMICS_PROCESSING
     ): Float {
-        if (state.bypass) return 0f
-
-        val graphState = state.copy(
-            preampDb = 0f,
-            tone = state.tone.copy(
-                subDb = 0f,
-                bassDb = 0f,
-                midDb = 0f,
-                trebleDb = 0f,
-                bands = emptyList()
-            )
-        )
-        val activeBands = FrequencyResponse.activeBands(graphState, graphState.bands)
-        val gains = FrequencyResponse.effectiveBandGains(graphState, activeBands)
-        val flatDb = FrequencyResponse.flatGainDb(graphState, gains, isBluetooth)
-        val snapshot = FrequencyResponse.Snapshot(
-            bands = activeBands,
-            gainsDb = gains,
-            flatDb = flatDb,
-            sampleRateHz = if (sampleRateHz > 1000f) sampleRateHz else 48_000f,
+        val effectiveSampleRate = if (sampleRateHz > 1_000f) sampleRateHz.toInt() else 48_000
+        return FrequencyResponse.snapshot(
+            state = state,
+            bands = state.bands,
+            sampleRateHz = effectiveSampleRate,
+            isBluetooth = isBluetooth,
             responseModel = responseModel
-        )
-        return snapshot.gainAt(frequencyHz)
+        ).gainAt(frequencyHz)
     }
 
     /**

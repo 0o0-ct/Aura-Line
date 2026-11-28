@@ -11,6 +11,7 @@ android {
 
     defaultConfig {
         applicationId = "com.auraline.app"
+        testApplicationId = "com.auraline.app.instrumentation"
         minSdk = 28
         targetSdk = 35
         versionCode = 20

@@ -1,5 +1,9 @@
 package com.auraline.app.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,6 +33,8 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,15 +44,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import com.auraline.app.domain.AuraLineViewModel
 import com.auraline.core.audio.AuraLineSpectrum
 import com.auraline.core.domain.EngineStatus
@@ -69,6 +78,27 @@ fun AhoraScreen(viewModel: AuraLineViewModel) {
     val state by viewModel.state.collectAsState()
     val engine by viewModel.engine.collectAsState()
     val haptic = hapticFeedback()
+    val context = LocalContext.current
+    var hasAudioPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted -> hasAudioPermission = granted }
+
+    LaunchedEffect(hasAudioPermission) {
+        if (hasAudioPermission) {
+            AuraLineSpectrum.start()
+        } else {
+            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { AuraLineSpectrum.stop() }
+    }
 
     var showRouteDetail by remember { mutableStateOf(false) }
 
@@ -102,6 +132,10 @@ fun AhoraScreen(viewModel: AuraLineViewModel) {
         CompactResponseCard(
             state = state,
             engine = engine,
+            hasAudioPermission = hasAudioPermission,
+            onRequestAudioPermission = {
+                audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            },
             onToggleBypass = { viewModel.setBypass(!state.bypass) }
         )
 
@@ -289,10 +323,12 @@ private fun RouteStepNode(label: String, color: Color) {
 private fun CompactResponseCard(
     state: EqualizerState,
     engine: EngineStatus,
+    hasAudioPermission: Boolean,
+    onRequestAudioPermission: () -> Unit,
     onToggleBypass: () -> Unit
 ) {
     val colors = AuraTheme.colors
-    val spectrumLevels by AuraLineSpectrum.levels.collectAsState()
+    val spectrumAvailable by AuraLineSpectrum.available.collectAsState()
 
     AuraSurface(
         depth = AuraDepth.Raised,
@@ -317,7 +353,22 @@ private fun CompactResponseCard(
                 )
             }
 
-            // Gráfico compacto con curva real y espectro en vivo dibujados
+            if (!hasAudioPermission) {
+                Text(
+                    text = "Permite el micrófono para visualizar el espectro de audio.",
+                    color = colors.textSecondary,
+                    fontSize = 11.sp,
+                    modifier = Modifier.clickable(onClick = onRequestAudioPermission)
+                )
+            } else if (!spectrumAvailable) {
+                Text(
+                    text = "El sistema no permite analizar la salida de audio.",
+                    color = colors.textSecondary,
+                    fontSize = 11.sp
+                )
+            }
+
+            // El espectro y la respuesta se aíslan para que cada trama no recomponga la tarjeta.
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -326,46 +377,138 @@ private fun CompactResponseCard(
                     .background(colors.neumorphicCavity)
                     .border(1.dp, colors.outline.copy(alpha = 0.3f), RoundedCornerShape(12.dp))
             ) {
-                // Espectro en vivo en fondo
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    if (state.motorEnabled && spectrumLevels.isNotEmpty()) {
-                        val barWidth = size.width / spectrumLevels.size
-                        for (i in spectrumLevels.indices) {
-                            val level = (spectrumLevels[i] / 100f).coerceIn(0f, 1f)
-                            val barHeight = size.height * level * 0.85f
-                            drawRect(
-                                color = colors.accent.copy(alpha = 0.22f),
-                                topLeft = Offset(i * barWidth + 1.dp.toPx(), size.height - barHeight),
-                                size = Size((barWidth - 2.dp.toPx()).coerceAtLeast(1f), barHeight)
-                            )
-                        }
-                    }
-                }
-
-                // Curva compuesta
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val points = CompositeResponseCalculator.calculateCurvePoints(
-                        state = state,
-                        numPoints = 80,
-                        sampleRateHz = if (engine.sampleRateHz > 0) engine.sampleRateHz.toFloat() else 48_000f
-                    )
-                    if (points.isNotEmpty()) {
-                        val path = Path()
-                        val gainRange = state.gainRangeDb
-                        points.forEachIndexed { i, p ->
-                            val x = (i.toFloat() / (points.size - 1)) * size.width
-                            val normDb = ((p.second - (-gainRange)) / (gainRange * 2f)).coerceIn(0f, 1f)
-                            val y = size.height * (1f - normDb)
-                            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                        }
-                        drawPath(
-                            path = path,
-                            color = if (state.bypass) colors.warning else colors.accent,
-                            style = Stroke(width = 2.dp.toPx())
-                        )
-                    }
+                LiveSpectrumGraph(modifier = Modifier.fillMaxSize())
+                ResponseCurveGraph(
+                    state = state,
+                    engine = engine,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("20 Hz", color = colors.textSecondary, fontSize = 9.sp)
+                    Text("1 kHz", color = colors.textSecondary, fontSize = 9.sp)
+                    Text("20 kHz", color = colors.textSecondary, fontSize = 9.sp)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun LiveSpectrumGraph(modifier: Modifier = Modifier) {
+    val levels by AuraLineSpectrum.levels.collectAsState()
+    val colors = AuraTheme.colors
+
+    Canvas(modifier = modifier) {
+        val horizontalInset = 10.dp.toPx()
+        val topInset = 10.dp.toPx()
+        val bottomInset = 18.dp.toPx()
+        val graphWidth = (size.width - horizontalInset * 2f).coerceAtLeast(0f)
+        val graphHeight = (size.height - topInset - bottomInset).coerceAtLeast(0f)
+        val baseline = topInset + graphHeight
+
+        for (row in 0..3) {
+            val y = topInset + graphHeight * row / 3f
+            drawLine(
+                color = colors.outline.copy(alpha = 0.18f),
+                start = Offset(horizontalInset, y),
+                end = Offset(size.width - horizontalInset, y),
+                strokeWidth = 1.dp.toPx()
+            )
+        }
+        for (column in 0..4) {
+            val x = horizontalInset + graphWidth * column / 4f
+            drawLine(
+                color = colors.outline.copy(alpha = 0.12f),
+                start = Offset(x, topInset),
+                end = Offset(x, baseline),
+                strokeWidth = 1.dp.toPx()
+            )
+        }
+
+        if (levels.size < 2 || graphWidth <= 0f || graphHeight <= 0f) return@Canvas
+
+        val points = levels.mapIndexed { index, level ->
+            val x = horizontalInset + graphWidth * index / (levels.lastIndex)
+            val y = baseline - graphHeight * (0.08f + level.coerceIn(0f, 1f) * 0.72f)
+            Offset(x, y)
+        }
+        val linePath = Path().apply {
+            moveTo(points.first().x, points.first().y)
+            for (index in 1 until points.size) {
+                val previous = points[index - 1]
+                val current = points[index]
+                val distanceX = (current.x - previous.x) / 2f
+                cubicTo(
+                    previous.x + distanceX,
+                    previous.y,
+                    current.x - distanceX,
+                    current.y,
+                    current.x,
+                    current.y
+                )
+            }
+            lineTo(points.last().x, points.last().y)
+        }
+        val fillPath = Path().apply {
+            addPath(linePath)
+            lineTo(points.last().x, baseline)
+            lineTo(points.first().x, baseline)
+            close()
+        }
+
+        drawPath(
+            path = fillPath,
+            brush = Brush.verticalGradient(
+                colors = listOf(colors.accent.copy(alpha = 0.28f), colors.accent.copy(alpha = 0.015f)),
+                startY = topInset,
+                endY = baseline
+            )
+        )
+        drawPath(
+            path = linePath,
+            color = colors.accent.copy(alpha = 0.72f),
+            style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+        )
+    }
+}
+
+@Composable
+private fun ResponseCurveGraph(
+    state: EqualizerState,
+    engine: EngineStatus,
+    modifier: Modifier = Modifier
+) {
+    val colors = AuraTheme.colors
+    val sampleRateHz = if (engine.sampleRateHz > 0) engine.sampleRateHz.toFloat() else 48_000f
+    val points = remember(state, sampleRateHz) {
+        CompositeResponseCalculator.calculateCurvePoints(
+            state = state,
+            numPoints = 80,
+            sampleRateHz = sampleRateHz
+        )
+    }
+
+    Canvas(modifier = modifier) {
+        if (points.isNotEmpty()) {
+            val path = Path()
+            val gainRange = state.gainRangeDb
+            points.forEachIndexed { index, point ->
+                val x = (index.toFloat() / (points.size - 1)) * size.width
+                val normDb = ((point.second + gainRange) / (gainRange * 2f)).coerceIn(0f, 1f)
+                val y = size.height * (1f - normDb)
+                if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            drawPath(
+                path = path,
+                color = if (state.bypass) colors.warning else Color.White.copy(alpha = 0.9f),
+                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+            )
         }
     }
 }

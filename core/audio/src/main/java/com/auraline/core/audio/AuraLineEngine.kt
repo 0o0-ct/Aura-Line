@@ -46,6 +46,7 @@ object AuraLineEngine {
     private const val TAG = "AuraLine"
     private const val GLOBAL_SESSION = 0
     private const val MBC_BANDS = 3
+    private val PRE_EQ_BAND_COUNT_CANDIDATES = intArrayOf(64, 48, 32, 25, 24, 20)
 
 
     /** Separación mínima entre los cruces Graves/Medios y Medios/Agudos (Hz). */
@@ -98,6 +99,7 @@ object AuraLineEngine {
         val sessionId: Int,
         var packageName: String?,
         var dynamicsProcessing: DynamicsProcessing? = null,
+        var preEqBandCount: Int = 0,
         var fallbackEq: Equalizer? = null,
         var loudnessEnhancer: LoudnessEnhancer? = null,
         var reverb: EnvironmentalReverb? = null,
@@ -111,6 +113,8 @@ object AuraLineEngine {
             released = true
             AuraLineEngine.releaseEffect(dynamicsProcessing)
             dynamicsProcessing = null
+            preEqBandCount = 0
+            AuraLineEngine.appliedEqGrids.remove(sessionId)
             AuraLineEngine.releaseEffect(fallbackEq)
             fallbackEq = null
             AuraLineEngine.releaseEffect(loudnessEnhancer)
@@ -122,13 +126,34 @@ object AuraLineEngine {
         }
     }
 
+    private data class CreatedDynamicsProcessing(
+        val effect: DynamicsProcessing,
+        val bandCount: Int
+    )
+
+    private data class AppliedEqGrid(
+        val sampleRateHz: Float,
+        val preEqEnabled: Boolean,
+        val bands: List<FrequencyResponse.DynamicsProcessingBand>
+    )
+
+    private data class ComputedEqGrid(
+        val state: EqualizerState,
+        val bandCount: Int,
+        val sampleRateHz: Float,
+        val bands: List<FrequencyResponse.DynamicsProcessingBand>
+    )
+
     /** Registro de sesiones externas activas (Spotify, Poweramp, etc.). LRU: máximo 8. */
     private val sessionMap = LinkedHashMap<Int, SessionNode>()
     private val maxSessions = 8
 
     private var lastError: String? = null
     private val DEBUG_LOG_BANDS = false
-    private var builtBandCount = 0
+    private var processingBandCount = 0
+    private var lastAppliedState: EqualizerState? = null
+    private var lastComputedEqGrid: ComputedEqGrid? = null
+    private val appliedEqGrids = HashMap<Int, AppliedEqGrid>()
     private val scheduled = java.util.concurrent.atomic.AtomicBoolean(false)
 
     @Volatile
@@ -253,11 +278,13 @@ object AuraLineEngine {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             try {
                 if (node.dynamicsProcessing == null) {
-                    node.dynamicsProcessing = createDynamicsProcessing(state, node.sessionId).also { attachWatchdog(it, node) }
+                    val created = createDynamicsProcessing(state, node.sessionId)
+                    node.dynamicsProcessing = created.effect.also { attachWatchdog(it, node) }
+                    node.preEqBandCount = created.bandCount
                 }
                 node.dynamicsProcessing?.let { dp ->
                     dp.enabled = true
-                    applyToDynamicsProcessing(dp, state)
+                    applyToDynamicsProcessing(dp, state, node.preEqBandCount, node.sessionId)
                     node.hasControl = effectAlive(dp)
                 }
                 Log.i(TAG, "Sesión ${node.sessionId} (${node.packageName ?: "desconocido"}) enganchada con DynamicsProcessing (prioridad $EFFECT_PRIORITY, control=${node.hasControl})")
@@ -313,6 +340,8 @@ object AuraLineEngine {
     // --- cadena global -----------------------------------------------------
 
     private fun applyEngine(state: EqualizerState) {
+        if (applyBandOnlyUpdate(state)) return
+
         // A/B compara la cadena completa: con bypass no queda ni EQ ni efectos.
         if (state.bypass) {
             releaseEffect(reverb)
@@ -321,21 +350,14 @@ object AuraLineEngine {
             virtualizer = null
         }
 
-        val bandCount = state.numBands.coerceIn(20, 25)
-        // El número de bandas de un DynamicsProcessing no se puede cambiar en caliente:
-        // si el usuario ajusta las bandas hay que reconstruir la cadena.
-        if (processing != null && builtBandCount != bandCount) {
-            Log.i(TAG, "Bandas $builtBandCount → $bandCount: reconstruyendo la cadena")
-            releaseEffect(processing)
-            processing = null
-        }
-
         if (processing == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            processing = runCatching { createDynamicsProcessing(state) }
+            val created = runCatching { createDynamicsProcessing(state) }
                 .onFailure { lastError = "DynamicsProcessing: ${it.message}" }
                 .getOrNull()
-            processing?.let { attachWatchdog(it) }
-            if (processing != null) builtBandCount = bandCount
+            if (created != null) {
+                processing = created.effect.also { attachWatchdog(it) }
+                processingBandCount = created.bandCount
+            }
         }
         if (processing == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && fallbackEq == null) {
             Log.w(TAG, "DynamicsProcessing no disponible en sesión 0; se degrada al Equalizer del sistema")
@@ -344,7 +366,7 @@ object AuraLineEngine {
         val dp = processing
         if (dp != null) {
             dp.enabled = !globalSuppressed
-            if (!globalSuppressed) applyToDynamicsProcessing(dp, state)
+            if (!globalSuppressed) applyToDynamicsProcessing(dp, state, processingBandCount)
             // El ecualizador de 5 bandas del dispositivo quedaría duplicado sobre el DP.
             releaseEffect(fallbackEq)
             fallbackEq = null
@@ -396,7 +418,7 @@ object AuraLineEngine {
                 node.dynamicsProcessing?.let { dp ->
                     runCatching {
                         dp.enabled = true
-                        applyToDynamicsProcessing(dp, state)
+                        applyToDynamicsProcessing(dp, state, node.preEqBandCount, node.sessionId)
                         node.hasControl = effectAlive(dp)
                     }.onFailure { Log.w(TAG, "Reaplicar DP en sesión ${node.sessionId}: ${it.message}") }
                 }
@@ -420,6 +442,43 @@ object AuraLineEngine {
             node.hasControl = sessionHasControl(node)
         }
         syncGlobalSuppression()
+        lastAppliedState = state
+    }
+
+    private fun applyBandOnlyUpdate(state: EqualizerState): Boolean {
+        val previous = lastAppliedState ?: return false
+        val bandsChanged = previous.bands != state.bands || previous.numBands != state.numBands
+        if (!bandsChanged || previous.copy(bands = state.bands, numBands = state.numBands) != state) return false
+        if (processing == null || fallbackEq != null) return false
+        if (sessionMap.values.any { it.fallbackEq != null && it.dynamicsProcessing == null }) return false
+
+        var succeeded = true
+        if (!globalSuppressed) {
+            processing?.let { effect ->
+                succeeded = runCatching {
+                    effect.enabled = true
+                    applyToDynamicsProcessing(effect, state, processingBandCount, GLOBAL_SESSION, updateDynamicsStages = false)
+                }.onFailure { Log.w(TAG, "Actualizar bandas EQ globales: ${it.message}") }.isSuccess
+            }
+        }
+        sessionMap.values.forEach { node ->
+            node.dynamicsProcessing?.let { effect ->
+                val updated = runCatching {
+                    effect.enabled = true
+                    applyToDynamicsProcessing(
+                        effect,
+                        state,
+                        node.preEqBandCount,
+                        node.sessionId,
+                        updateDynamicsStages = false
+                    )
+                }.onFailure { Log.w(TAG, "Actualizar bandas EQ de sesión ${node.sessionId}: ${it.message}") }.isSuccess
+                succeeded = succeeded && updated
+            }
+        }
+        if (!succeeded) return false
+        lastAppliedState = state
+        return true
     }
 
     /**
@@ -444,7 +503,7 @@ object AuraLineEngine {
         processing?.let { dp ->
             runCatching {
                 dp.enabled = true
-                applyToDynamicsProcessing(dp, desired)
+                applyToDynamicsProcessing(dp, desired, processingBandCount)
             }
         }
         fallbackEq?.let { eq ->
@@ -520,53 +579,70 @@ object AuraLineEngine {
         }
     }
 
-    private fun createDynamicsProcessing(state: EqualizerState, session: Int = GLOBAL_SESSION): DynamicsProcessing {
-        val bandCount = state.numBands.coerceIn(20, 25)
-        val frequencies = bandFrequencies(state, bandCount)
-        val bandGains = bandGains(state, bandCount)
-        val centers = bandCenters(frequencies)
-        val eqActive = !state.bypass && state.modules.equalizer
+    private fun createDynamicsProcessing(
+        state: EqualizerState,
+        session: Int = GLOBAL_SESSION
+    ): CreatedDynamicsProcessing {
+        var lastFailure: Throwable? = null
+        val sampleRateHz = outputSampleRateHz()
+        val preEqEnabled = !state.bypass && (state.modules.equalizer || hasToneProcessing(state))
 
-        val preEqEnabled = !state.bypass && (eqActive || hasToneProcessing(state))
-        val preEq = DynamicsProcessing.Eq(true, preEqEnabled, bandCount)
-        for (band in 0 until bandCount) {
-            val initialGain = preEqGainDb(state, bandGains[band], centers[band], eqActive)
-            preEq.setBand(band, DynamicsProcessing.EqBand(true, frequencies[band], initialGain))
+        for (bandCount in PRE_EQ_BAND_COUNT_CANDIDATES) {
+            var effect: DynamicsProcessing? = null
+            try {
+                val grid = getComputedEqGrid(state, bandCount, sampleRateHz)
+                val preEq = DynamicsProcessing.Eq(true, preEqEnabled, bandCount)
+                for (band in grid.indices) {
+                    preEq.setBand(
+                        band,
+                        DynamicsProcessing.EqBand(true, grid[band].cutoffFrequencyHz, grid[band].gainDb)
+                    )
+                }
+
+                val mbc = DynamicsProcessing.Mbc(true, true, MBC_BANDS)
+                val mbcSettings = compressorBandSettings(state)
+                val cutoffs = mbcCutoffs(state)
+                for (band in 0 until MBC_BANDS) {
+                    mbc.setBand(band, compressorBand(cutoffs[band], mbcSettings))
+                }
+
+                val limiterCeiling = limiterCeilingDb(state, _status.value.route.requiresBluetoothHeadroom())
+                val limiter = DynamicsProcessing.Limiter(
+                    state.modules.limiter && !state.bypass,
+                    true, 0, 1f, 80f, 50f, limiterCeiling, 0f
+                )
+
+                val config = DynamicsProcessing.Config.Builder(
+                    DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                    2,
+                    true, bandCount,
+                    true, MBC_BANDS,
+                    false, 0,
+                    true
+                )
+                config.setPreEqByChannelIndex(0, preEq)
+                config.setPreEqByChannelIndex(1, preEq)
+                config.setMbcByChannelIndex(0, mbc)
+                config.setMbcByChannelIndex(1, mbc)
+                config.setLimiterByChannelIndex(0, limiter)
+                config.setLimiterByChannelIndex(1, limiter)
+
+                val priority = if (session == GLOBAL_SESSION) 0 else EFFECT_PRIORITY
+                effect = DynamicsProcessing(priority, session, config.build())
+                effect.enabled = true
+                Log.i(
+                    TAG,
+                    "Cadena lista (sesión $session, prioridad $priority): $bandCount bandas internas + MBC + limitador"
+                )
+                return CreatedDynamicsProcessing(effect, bandCount)
+            } catch (error: Throwable) {
+                releaseEffect(effect)
+                lastFailure = error
+                Log.w(TAG, "DynamicsProcessing rechazó $bandCount bandas en sesión $session: ${error.message}")
+            }
         }
 
-        val mbc = DynamicsProcessing.Mbc(true, true, MBC_BANDS)
-        val mbcSettings = compressorBandSettings(state)
-        val cutoffs = mbcCutoffs(state)
-        for (band in 0 until MBC_BANDS) {
-            mbc.setBand(band, compressorBand(cutoffs[band], mbcSettings))
-        }
-
-        val limiterCeiling = limiterCeilingDb(state, _status.value.route.requiresBluetoothHeadroom())
-        val limiter = DynamicsProcessing.Limiter(
-            state.modules.limiter && !state.bypass,
-            true, 0, 1f, 80f, 50f, limiterCeiling, 0f
-        )
-
-        val config = DynamicsProcessing.Config.Builder(
-            DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
-            2,
-            true, bandCount,
-            true, MBC_BANDS,
-            false, 0,
-            true
-        )
-        config.setPreEqByChannelIndex(0, preEq)
-        config.setPreEqByChannelIndex(1, preEq)
-        config.setMbcByChannelIndex(0, mbc)
-        config.setMbcByChannelIndex(1, mbc)
-        config.setLimiterByChannelIndex(0, limiter)
-        config.setLimiterByChannelIndex(1, limiter)
-
-        val priority = if (session == GLOBAL_SESSION) 0 else EFFECT_PRIORITY
-        return DynamicsProcessing(priority, session, config.build()).apply {
-            enabled = true
-            Log.i(TAG, "Cadena lista (sesión $session, prioridad $priority): $bandCount bandas + MBC + limitador (cortes ${frequencies.first().toInt()}–${frequencies.last().toInt()} Hz)")
-        }
+        throw IllegalStateException("No se pudo crear DynamicsProcessing con ninguna rejilla compatible", lastFailure)
     }
 
     /**
@@ -638,7 +714,16 @@ object AuraLineEngine {
 
     private fun reapplyEffect(effect: AudioEffect, state: EqualizerState, sessionNode: SessionNode? = null) {
         when (effect) {
-            is DynamicsProcessing -> applyToDynamicsProcessing(effect, state)
+            is DynamicsProcessing -> {
+                val sessionId = sessionNode?.sessionId ?: GLOBAL_SESSION
+                appliedEqGrids.remove(sessionId)
+                applyToDynamicsProcessing(
+                    effect,
+                    state,
+                    sessionNode?.preEqBandCount?.takeIf { it > 0 } ?: processingBandCount,
+                    sessionId
+                )
+            }
             is Equalizer -> {
                 applyToEqualizer(effect, state)
                 val enhancer = sessionNode?.loudnessEnhancer ?: loudnessEnhancer
@@ -702,25 +787,70 @@ object AuraLineEngine {
             settings.postGainDb
         )
 
-    private fun applyToDynamicsProcessing(dp: DynamicsProcessing, state: EqualizerState) {
-        val bandCount = state.numBands.coerceIn(20, 25)
-        val frequencies = bandFrequencies(state, bandCount)
-        val bandGains = bandGains(state, bandCount)
-        AuraLineSpectrum.setBandEdges(frequencies)
-        val centers = bandCenters(frequencies)
+    private fun getComputedEqGrid(
+        state: EqualizerState,
+        bandCount: Int,
+        sampleRateHz: Float
+    ): List<FrequencyResponse.DynamicsProcessingBand> {
+        val cached = lastComputedEqGrid
+        if (cached != null && cached.state == state && cached.bandCount == bandCount && cached.sampleRateHz == sampleRateHz) {
+            return cached.bands
+        }
+        val grid = FrequencyResponse.androidPreEqGrid(state, bandCount, sampleRateHz)
+        lastComputedEqGrid = ComputedEqGrid(state, bandCount, sampleRateHz, grid)
+        return grid
+    }
 
-        val eqActive = !state.bypass && state.modules.equalizer
+    private fun applyToDynamicsProcessing(
+        dp: DynamicsProcessing,
+        state: EqualizerState,
+        preEqBandCount: Int,
+        sessionId: Int = GLOBAL_SESSION,
+        updateDynamicsStages: Boolean = true
+    ) {
+        val bandCount = preEqBandCount.coerceAtLeast(1)
+        val sampleRateHz = outputSampleRateHz()
+        val grid = getComputedEqGrid(state, bandCount, sampleRateHz)
+        val visibleFrequencies = bandFrequencies(state, state.numBands.coerceIn(20, 25))
+        AuraLineSpectrum.setBandEdges(
+            FrequencyResponse.bandCutoffsForCenters(visibleFrequencies.toList())
+        )
 
-        // Headroom real: solo la ganancia positiva que realmente aplica el PreEq (bandas +
-        // tono + sub-bajo, una sola vez). El maquillaje del compresor es postGain y la reverb
-        // es un envío auxiliar: ninguno debe atenuar la entrada; el limitador protege los picos.
-        val peakBand = if (state.bypass) 0f else (0 until bandCount).maxOfOrNull { band ->
-            preEqGainDb(state, bandGains[band], centers[band], eqActive).coerceAtLeast(0f)
-        } ?: 0f
+        // El headroom se calcula sobre la misma curva muestreada que recibe PreEq.
+        val peakBand = grid.maxOfOrNull { it.gainDb.coerceAtLeast(0f) } ?: 0f
+
+        val preEqEnabled = !state.bypass && (state.modules.equalizer || hasToneProcessing(state))
+        val previousGrid = appliedEqGrids[sessionId]
+        val forceFullEqUpdate = previousGrid == null ||
+            previousGrid.sampleRateHz != sampleRateHz ||
+            previousGrid.preEqEnabled != preEqEnabled ||
+            previousGrid.bands.size != bandCount
+        val changedBands = if (forceFullEqUpdate) {
+            grid.indices.toList()
+        } else {
+            grid.indices.filter { index ->
+                abs(grid[index].gainDb - previousGrid!!.bands[index].gainDb) >= 0.02f ||
+                    abs(grid[index].cutoffFrequencyHz - previousGrid.bands[index].cutoffFrequencyHz) >= 0.1f
+            }
+        }
+        if (forceFullEqUpdate || changedBands.isNotEmpty()) {
+            val preEq = DynamicsProcessing.Eq(true, preEqEnabled, bandCount)
+            for (band in grid.indices) {
+                preEq.setBand(
+                    band,
+                    DynamicsProcessing.EqBand(true, grid[band].cutoffFrequencyHz, grid[band].gainDb)
+                )
+            }
+            runCatching { dp.setPreEqAllChannelsTo(preEq) }
+                .onSuccess { appliedEqGrids[sessionId] = AppliedEqGrid(sampleRateHz, preEqEnabled, grid) }
+                .onFailure {
+                    appliedEqGrids.remove(sessionId)
+                    throw it
+                }
+        }
 
         val isBluetooth = _status.value.route.requiresBluetoothHeadroom()
         val headroom = headroomDb(state, peakBand, isBluetooth)
-
         val balance = if (state.bypass) 0f else state.stereo.balance / 100f
         val preamp = if (state.bypass) 0f else (state.preampDb - headroom).coerceIn(-60f, 36f)
         val leftGain = preamp + if (balance > 0f) -balance * 12f else 0f
@@ -728,56 +858,38 @@ object AuraLineEngine {
         dp.setInputGainbyChannel(0, leftGain)
         dp.setInputGainbyChannel(1, rightGain)
 
-        val preEqEnabled = !state.bypass && (eqActive || hasToneProcessing(state))
-        val preEq = DynamicsProcessing.Eq(true, preEqEnabled, bandCount)
-        for (band in 0 until bandCount) {
-            // El PreEq aplica directamente bandas, tono y sub-bajo. El tono no se repite en el MBC.
-            val bandGain = preEqGainDb(state, bandGains[band], centers[band], eqActive)
-            val eqBand = DynamicsProcessing.EqBand(
-                true,
-                frequencies[band],
-                bandGain
-            )
-            preEq.setBand(band, eqBand)
-            runCatching { dp.setPreEqBandAllChannelsTo(band, eqBand) }
-        }
-        runCatching { dp.setPreEqByChannelIndex(0, preEq) }
-        runCatching { dp.setPreEqByChannelIndex(1, preEq) }
-        runCatching { dp.setPreEqAllChannelsTo(preEq) }
-
         if (DEBUG_LOG_BANDS) {
-            val active = (0 until bandCount).filter { kotlin.math.abs(bandGains[it]) > 0.5f || state.bypass }
+            val active = grid.indices.filter { kotlin.math.abs(grid[it].gainDb) > 0.5f || state.bypass }
             Log.i(
                 TAG,
                 "preEq: " + active.joinToString(", ") {
-                    "b$it@${frequencies[it].toInt()}Hz=${"%.1f".format(bandGains[it])}dB"
+                    "b$it@${grid[it].centerFrequencyHz.toInt()}Hz/${grid[it].cutoffFrequencyHz.toInt()}Hz=" +
+                        "${"%.1f".format(grid[it].gainDb)}dB"
                 } + if (state.bypass) " (bypass)" else ""
             )
         }
 
-        val cutoffs = mbcCutoffs(state)
-        val mbcSettings = compressorBandSettings(state)
-        for (band in 0 until MBC_BANDS) {
-            dp.setMbcBandAllChannelsTo(band, compressorBand(cutoffs[band], mbcSettings))
-        }
+        if (updateDynamicsStages) {
+            val cutoffs = mbcCutoffs(state)
+            val mbcSettings = compressorBandSettings(state)
+            for (band in 0 until MBC_BANDS) {
+                dp.setMbcBandAllChannelsTo(band, compressorBand(cutoffs[band], mbcSettings))
+            }
 
-        // Limitador de seguridad Brickwall con ataque ultrarrápido (1 ms) y ratio alto (50:1)
-        // para impedir que transitorios de graves saturen el codificador Bluetooth.
-        // No aplica atenuación estática: solo actúa sobre los picos que superan el techo.
-        val limiterCeiling = limiterCeilingDb(state, isBluetooth)
-
-        dp.setLimiterAllChannelsTo(
-            DynamicsProcessing.Limiter(
-                state.modules.limiter && !state.bypass,
-                true,
-                0,
-                1.0f, // 1 ms ataque rápido para capturar picos de graves
-                80.0f, // 80 ms liberación transparente sin bombeo
-                50.0f, // Ratio 50:1 (Brickwall limiter efectivo)
-                limiterCeiling,
-                0f
+            val limiterCeiling = limiterCeilingDb(state, isBluetooth)
+            dp.setLimiterAllChannelsTo(
+                DynamicsProcessing.Limiter(
+                    state.modules.limiter && !state.bypass,
+                    true,
+                    0,
+                    1.0f,
+                    80.0f,
+                    50.0f,
+                    limiterCeiling,
+                    0f
+                )
             )
-        )
+        }
     }
 
     /**
@@ -953,7 +1065,8 @@ object AuraLineEngine {
         AuraLineSpectrum.stop()
         releaseEffect(processing)
         processing = null
-        builtBandCount = 0
+        processingBandCount = 0
+        appliedEqGrids.remove(GLOBAL_SESSION)
         releaseEffect(fallbackEq)
         fallbackEq = null
         releaseEffect(loudnessEnhancer)
@@ -969,6 +1082,9 @@ object AuraLineEngine {
             node.release()
             node.hasControl = false
         }
+        appliedEqGrids.clear()
+        lastAppliedState = null
+        lastComputedEqGrid = null
         globalSuppressed = false
         lastError = null
     }
@@ -982,10 +1098,6 @@ object AuraLineEngine {
             band?.frequencyHz?.takeIf { it > 0f } ?: defaults[index].frequencyHz
         }
     }
-
-    /** Centros audible de cada banda: la rejilla ya almacena el centro en `frequencyHz`. */
-    private fun bandCenters(centers: FloatArray): FloatArray = centers
-
 
     /**
      * Ganancia final de una banda del PreEq: banda + filtros auxiliares + tono + sub-bajo,
@@ -1012,6 +1124,14 @@ object AuraLineEngine {
             val band = bands.getOrNull(index)
             if (band != null && band.enabled) band.gainDb else 0f
         }
+    }
+
+    private fun outputSampleRateHz(): Float {
+        val audioManager = appContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        return audioManager?.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)
+            ?.toFloatOrNull()
+            ?.takeIf { it > 1_000f }
+            ?: 48_000f
     }
 
     /** El efecto existe, está habilitado y conserva el control del hilo de audio. */
@@ -1108,7 +1228,7 @@ object AuraLineEngine {
                 EffectStage(
                     "PreEQ",
                     !desired.bypass && (desired.modules.equalizer || hasToneProcessing(desired)),
-                    if (desired.modules.equalizer) "${builtBandCount.coerceAtLeast(desired.numBands)} bandas" else "Tono paramétrico"
+                    if (desired.modules.equalizer) "${desired.numBands.coerceIn(20, 25)} bandas" else "Tono paramétrico"
                 )
             )
             stages.add(
@@ -1268,7 +1388,7 @@ object AuraLineEngine {
                     Log.i(TAG, "Cambio de frecuencia de salida detectado (${_status.value.sampleRateHz} -> $newRate Hz). Reconstruyendo DSP.")
                     releaseEffect(processing)
                     processing = null
-                    builtBandCount = 0
+                    processingBandCount = 0
                 }
                 runCatching { applyEngine(desired) }
             }

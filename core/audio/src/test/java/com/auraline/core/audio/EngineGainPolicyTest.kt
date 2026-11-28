@@ -2,7 +2,9 @@ package com.auraline.core.audio
 
 import com.auraline.core.domain.CompressorParams
 import com.auraline.core.domain.EqBand
+import com.auraline.core.domain.EqFilters
 import com.auraline.core.domain.EqualizerState
+import com.auraline.core.domain.FrequencyResponse
 import com.auraline.core.domain.GateParams
 import com.auraline.core.domain.ModuleState
 import com.auraline.core.domain.ToneControls
@@ -109,20 +111,20 @@ class EngineGainPolicyTest {
         val state = flatState(
             tone = ToneControls(bassDb = 6f, midDb = -2f, trebleDb = 4f),
             compressor = CompressorParams(makeupGain = 0f)
-        )
+        ).copy(filters = EqFilters(hpfEnabled = false, lowShelfEnabled = false, highShelfEnabled = false))
         val settings = AuraLineEngine.compressorBandSettings(state)
 
         assertEquals("El MBC no debe volver a aplicar graves", 0f, settings.preGainDb, 0.001f)
         assertEquals("El MBC no debe volver a aplicar agudos", 0f, settings.postGainDb, 0.001f)
         assertEquals(
             "El PreEq sí aplica el tono de graves una sola vez",
-            6f,
+            FrequencyResponse.parametricToneGainDb(state.tone, 100f),
             AuraLineEngine.preEqGainDb(state, 0f, 100f, eqActive = true),
             0.2f
         )
         assertEquals(
             "El PreEq sí aplica el tono de agudos una sola vez",
-            4f,
+            FrequencyResponse.parametricToneGainDb(state.tone, 10_000f),
             AuraLineEngine.preEqGainDb(state, 0f, 10_000f, eqActive = true),
             0.2f
         )

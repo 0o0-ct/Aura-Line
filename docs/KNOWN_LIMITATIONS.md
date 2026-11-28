@@ -5,75 +5,44 @@
 
 ---
 
-## 1. LIMITACIONES CONOCIDAS Y DOCUMENTADAS
+## 1. Límites del procesamiento Android
 
-1. **Sesión 0 en fabricantes agresivos (Samsung One UI, Xiaomi HyperOS):**
-   - La sesión global 0 es bloqueada silenciosamente por la capa del fabricante. AuraLine redirige automáticamente a la captura por sesión o informa al usuario.
-2. **AudioPlaybackCapture:**
-   - En Android 10+, las aplicaciones protegidas por DRM o declarando `allowAudioPlaybackCapture="false"` no son capturadas.
-3. **Bluetooth Inter-Sample Overshoot:**
-   - Códecs con pérdida como SBC/AAC generan picos de hasta +2.5 dB. AuraLine aplica un techo de -1.5 dBFS en el limitador True-Peak para evitar saturación en el decodificador del auricular.
-4. **Shizuku sin inyección global:**
-   - El UID Shell (2000) de Shizuku NO permite inyectar DSP en AudioFlinger. Solo proporciona diagnóstico y telemetría.
-5. **Latencia round-trip no medida:**
-   - No existe hardware de loopback en el entorno de desarrollo. La latencia round-trip se medirá en Fase 7.
+1. **No es un ecualizador universal del sistema:** `AuraLineEngine` crea `DynamicsProcessing` en la sesión global 0 y en sesiones concretas que anuncian los reproductores. Android y las capas del fabricante pueden impedir que el efecto global modifique otras apps; no todos los reproductores anuncian una sesión compatible.
+2. **Control no significa reproducción confirmada:** `hasControl()` confirma control del efecto, no que la sesión corresponda al audio que se oye. El estado del motor deja `processingConfirmed=false` cuando Android no expone ese vínculo.
+3. **Captura de reproducción:** `CaptureAudioService` usa `AudioPlaybackCapture` solo después del consentimiento de `MediaProjection`. Apps con DRM o `allowAudioPlaybackCapture=false` pueden excluir su audio.
+4. **Curva del PreEq:** `DynamicsProcessing.EqBand.cutoffFrequency` es el extremo superior del intervalo. El motor muestrea la curva objetivo en una rejilla interna densa; el resultado es una aproximación por bandas, no un biquad paramétrico continuo.
+5. **Compatibilidad de densidad:** el Samsung `SM-G998U1` con Android 15 aceptó 24, 32, 48 y 64 bandas con el efecto habilitado y controlado. Otros dispositivos se prueban con densidades descendentes hasta 20.
 
 ---
 
-## 2. LIMITACIONES DEL MOTOR RUST ACTUAL
+## 2. Ruta nativa C++/Oboe
 
-1. **~Compresor usa detección peak~ ✓ RESUELTO:** El compresor ahora usa detección RMS con soft-knee y envelope follower asimétrico.
-2. **~Sin oversampling polifásico~ ✓ RESUELTO:** El limitador True-Peak ahora usa interpolación cúbica 2x combinada con estimación por gradiente.
-3. **SIMD (Fase 6 completada):** `dsp/simd.rs` implementa intrínsecos reales: ARM NEON (AArch64) y x86 SSE2 con fallback escalar. Verificado con pruebas de equivalencia numérica (error < 1e-4). Los tiempos absolutos (µs/bloque) requieren medición en dispositivo ARM (Fase 7).
-4. **~Sin WASM~ ✓ RESUELTO:** El crate `auraline-wasm` existe con bridge wasm-bindgen y AudioWorklet TypeScript. Requiere `wasm-pack build` para generar el artefacto.
-5. **Bass Mono nivel:** El filtro Bass Mono puede alterar ligeramente el nivel en la transición de fase. Se recomienda calibrar con el limitador activo.
-
----
-
-## 3. LIMITACIONES DE INTEGRACIÓN ANDROID
-
-1. **Mutex global en FFI:** `auraline-android` usa `OnceLock<Mutex<>>` para el engine global. Esto es aceptable para JNI (llamadas desde hilo de control), pero no para el callback de audio.
-2. **~Sin Oboe integrado~ ✓ RESUELTO:** `OboeAudioStream.kt` proporciona el bridge con fallback a framework. Requiere la biblioteca Oboe C++ incluida en el proyecto.
-3. **~Sin conexión Kotlin-Rust~ ✓ RESUELTO:** `AuraLineEngine.kt` conecta el motor Rust con Android Audio APIs, PrivilegeManager y OboeAudioStream.
-4. **Oboe C++ library:** La biblioteca Oboe no está incluida en el repositorio. Debe descargarse desde https://github.com/google/oboe y añadirse al build.
+1. `NativeEngine` carga `libauralinedsp`, compilada desde `dsp_engine.cpp`; el FFI Rust no está conectado al camino Android.
+2. El callback procesa el generador interno o muestras que llegan a `writeInputPcm`. Si no hay generador ni PCM, emite silencio; abrir Oboe por sí solo no inserta el DSP en la mezcla de otras aplicaciones.
+3. `CaptureAudioService` es una ruta explícita y separada: captura con `MediaProjection`, entrega PCM al motor y reproduce por la salida nativa. No está garantizada para apps protegidas ni equivale al efecto por sesión.
+4. `NativeEngineBridge` también sincroniza parámetros y telemetría. La ruta nativa no debe confundirse con la cadena `DynamicsProcessing` del framework.
 
 ---
 
-## 4. LIMITACIONES DEL MÓDULO SYSTEMLESS
+## 3. Verificación disponible
 
-1. **`libauralinedsp.so` no compilado:** La biblioteca nativa HAL no existe aún. Se compilará en Fase 5 con CMake para cada ABI.
-2. **Solo Legacy HAL probado:** HIDL y AIDL requieren investigación por dispositivo.
-3. **Sin pruebas en dispositivo:** La instalación se probará en Fase 7.
-
----
-
-## 5. FASES PENDIENTES
-
-1. **Fase 5 — Compilar `libauralinedsp.so` para HAL:** Requiere Android NDK + targets rustup para Android. Pendiente.
-2. **Fase 7 — Pruebas de Hardware:** No se ha probado en dispositivos reales. Se requiere hardware con diferentes configuraciones (altavoz, auriculares, USB DAC, Bluetooth).
-3. **Fase 8 — Retirada del backend antiguo:** `dsp_engine.cpp` aún es el camino de audio activo. `compressor.cpp` y `reverb.cpp` eliminados (código muerto).
-4. **Fase 6 — SIMD:** Implementado y verificado (NEON + SSE + escalar). Pendiente: benchmark de tiempo real en dispositivo ARM.
-5. **Integración Rust → Android activa:** NativeEngine.kt carga `libauralinedsp` (C++). El FFI Rust (`auraline-android`) tiene 21 funciones JNI completas pero no es invocado por el path de audio. Cablear requiere compilar la biblioteca Rust para Android (NDK).
-
+1. `:core:domain:testDebugUnitTest` y `:core:audio:testDebugUnitTest` pasan.
+2. `:app:assembleDebug` compila Kotlin y el DSP C++ para `arm64-v8a`, `armeabi-v7a`, `x86` y `x86_64`.
+3. `dynamicsProcessingBandCapacityIsMeasuredOnDevice` pasó en `SM-G998U1` (Android 15) y comprueba los conteos 24/32/48/64 con `hasControl()`.
+4. La comprobación de densidad solo valida capacidad/control del efecto; no demuestra que cualquier reproductor externo esté siendo procesado.
 
 ---
 
-## 6. LIMITACIONES DEL ENTORNO DE DESARROLLO (ESTA SESIÓN)
+## 4. Validación pendiente
 
-1. **Compilación de `libauralinedsp.so` para ARM (Fase 5):** No ejecutable aquí. No hay Android NDK instalado ni targets rustup para Android. Requiere NDK + CMake cruzado.
+1. No se ha comprobado el procesamiento de todas las apps ni de todas las rutas de salida; el soporte depende del reproductor, el fabricante y la sesión disponible.
+2. Quedan pendientes mediciones repetibles de respuesta acústica y pruebas en otros teléfonos, auriculares Bluetooth, USB DAC y cambios de frecuencia de muestreo.
+3. La prueba con micrófono del teléfono tiene deriva y respuesta acústica propias; sus dB no sustituyen un loopback o analizador calibrado.
 
-2. **Pruebas de hardware (Fase 7):** No ejecutables sin dispositivos físicos. No se dispone de loopback hardware ni de dispositivos Android conectados.
+---
 
-3. **Motor Rust aún no en el camino de audio activo de Android:** NativeEngine.kt carga `libauralinedsp` (C++, `dsp_engine.cpp`). El crate `auraline-android` (FFI Rust) tiene 21 funciones JNI completas pero no es invocado por el path de audio. Cablear Rust requiere compilar la biblioteca para Android (NDK).
+## 5. Entorno validado
 
-4. **`dsp_engine.cpp` conservado:** Es el DSP activo. No se retira hasta validar equivalencia C++ vs Rust en hardware físico.
-
-5. **Sin JDK en este entorno:** No se puede ejecutar `./gradlew testDebugUnitTest` para verificar la compilación Kotlin. Los cambios Kotlin son seguros (campos con valores por defecto, firmas compatibles).
-
-### ✅ Resuelto en esta sesión
-
-- **JNI completo:** Todas las funciones `external` de `NativeEngine.kt` ahora tienen implementación Rust en `auraline-android`.
-- **`writeInputPcm` y `getTelemetry`:** Agregadas al FFI Rust.
-- **`setNoiseGate`:** Corregido de 3 a 5 parámetros (attackMs, releaseMs).
-- **NativeEngineBridge:** Sincroniza Bass Enhancement, Sub-bass, Bass Mono y Gate mejorado.
-- **ToneControls/GateParams:** Campos nuevos con valores por defecto seguros.
+- Windows 11, Microsoft JDK 17.0.21 y Gradle 8.10.
+- Samsung `SM-G998U1`, Android 15.
+- El APK Debug y las pruebas mencionadas se ejecutaron en este entorno; no se validó una ruta de audio global en un reproductor externo.

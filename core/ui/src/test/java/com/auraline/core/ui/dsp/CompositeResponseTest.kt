@@ -34,9 +34,8 @@ class CompositeResponseTest {
         val state = EqualizerState(bands = listOf(band1k), autoPreamp = true)
 
         val dbAtPeak = CompositeResponseCalculator.calculateResponseDb(state, 1000f)
-        // Con +6 dB de boost y autoPreamp activo (target 3.0, codecMargin 0.5 -> 3.5 dB headroom),
-        // la ganancia pico resultante es 6.0 - 3.5 = 2.5 dB
-        assertEquals("Con autoPreamp activo, el pico neto es 2.5 dB (±0.1 dB)", 2.5f, dbAtPeak, 0.1f)
+        // El objetivo de headroom es 6 dB; un refuerzo de +6 dB no atenúa la banda completa.
+        assertEquals("Con un refuerzo de +6 dB no se necesita headroom", 6f, dbAtPeak, 0.1f)
     }
 
     @Test

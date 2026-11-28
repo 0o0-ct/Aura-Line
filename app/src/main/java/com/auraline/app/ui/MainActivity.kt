@@ -32,6 +32,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        FaderJankMonitor.install(this)
 
         setContent {
             val settings by viewModel.settings.collectAsState()
