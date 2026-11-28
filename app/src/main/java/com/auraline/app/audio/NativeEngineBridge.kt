@@ -12,6 +12,7 @@ import com.auraline.core.domain.EqualizerState
 import com.auraline.core.domain.FrequencyResponse
 import com.auraline.core.domain.OboeOutputStatus
 import com.auraline.core.domain.bandCenterHz
+import com.auraline.core.domain.generateEqualizerBands
 import com.auraline.core.domain.requiresBluetoothHeadroom
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -142,13 +143,20 @@ object NativeEngineBridge {
             val nativeGains = FrequencyResponse.effectiveBandGains(state, bands)
             val isBluetooth = outputRouteRequiresBluetoothHeadroom
             NativeEngine.setBluetoothRoute(isBluetooth)
-            NativeEngine.setPreampGain(FrequencyResponse.flatGainDb(state, nativeGains, isBluetooth))
-            for (i in 0 until numBands) {
-                val band = bands.getOrNull(i)
-                if (band != null) {
-                    val center = bandCenterHz(bands, i)
-                    NativeEngine.setEqBand(i, center, nativeGains[i], band.q)
-                }
+            NativeEngine.setPreampGain(
+                FrequencyResponse.flatGainDb(
+                    state,
+                    nativeGains,
+                    isBluetooth,
+                    responseModel = FrequencyResponse.ResponseModel.NATIVE_BIQUAD,
+                    sampleRateHz = activeSampleRate.toFloat()
+                )
+            )
+            val nativeGrid = generateEqualizerBands(25)
+            for (i in nativeGrid.indices) {
+                val band = bands.getOrNull(i) ?: nativeGrid[i]
+                val center = if (i < numBands) bandCenterHz(bands, i) else band.frequencyHz
+                NativeEngine.setEqBand(i, center, nativeGains.getOrNull(i) ?: 0f, band.q)
             }
 
             // Auxiliary EQ Filters: HPF / LPF / shelves, gobernados por el módulo de EQ y el bypass.

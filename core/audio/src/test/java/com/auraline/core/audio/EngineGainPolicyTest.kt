@@ -173,8 +173,8 @@ class EngineGainPolicyTest {
 
         assertEquals(0f, AuraLineEngine.headroomDb(state, 0f, false), 0.001f)
         assertEquals(0f, AuraLineEngine.headroomDb(state, 3f, false), 0.001f)
-        assertEquals(9.5f, AuraLineEngine.headroomDb(state, 12f, false), 0.001f)
-        assertEquals(11f, AuraLineEngine.headroomDb(state, 12f, true), 0.001f)
+        assertEquals(6f, AuraLineEngine.headroomDb(state, 12f, false), 0.001f)
+        assertEquals(6f, AuraLineEngine.headroomDb(state, 12f, true), 0.001f)
     }
 
     @Test
@@ -183,7 +183,7 @@ class EngineGainPolicyTest {
 
         assertEquals(0f, AuraLineEngine.headroomDb(state, 12f, isBluetooth = false), 0.001f)
         assertEquals(0f, AuraLineEngine.headroomDb(state, 12f, isBluetooth = true), 0.001f)
-        assertEquals(7.5f, AuraLineEngine.headroomDb(state, 24f, isBluetooth = true), 0.001f)
+        assertEquals(6f, AuraLineEngine.headroomDb(state, 24f, isBluetooth = true), 0.001f)
     }
 
     @Test

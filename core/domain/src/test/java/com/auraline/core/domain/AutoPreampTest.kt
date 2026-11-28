@@ -22,7 +22,7 @@ class AutoPreampTest {
         val state = EqualizerState(autoPreamp = true, bands = bands)
 
         val headroom = AutoPreamp.calculateHeadroomDb(state)
-        assertEquals(2.0f, headroom, 0.1f)
+        assertEquals(6.0f, headroom, 0.1f)
     }
 
     @Test

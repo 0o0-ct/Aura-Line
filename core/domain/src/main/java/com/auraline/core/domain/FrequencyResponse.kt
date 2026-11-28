@@ -28,8 +28,8 @@ object FrequencyResponse {
     const val MIN_HZ: Float = 20f
     const val MAX_HZ: Float = 20_000f
 
-    private const val TARGET_HEADROOM_DB = 3.0f
-    private const val MAX_HEADROOM_DB = 54f
+    private const val TARGET_HEADROOM_DB = 6.0f
+    private const val MAX_STATIC_HEADROOM_DB = 6.0f
     private const val MAX_BAND_GAIN_DB = 48f
     private const val BLUETOOTH_SAFE_BOOST_DB = 14f
 
@@ -193,23 +193,76 @@ object FrequencyResponse {
         val codecMargin = if (isBluetooth) 2.0f else 0.5f
         return if (state.autoPreamp) {
             if (boost > TARGET_HEADROOM_DB) {
-                (boost - TARGET_HEADROOM_DB + codecMargin).coerceIn(0f, MAX_HEADROOM_DB)
+                (boost - TARGET_HEADROOM_DB + codecMargin).coerceIn(0f, MAX_STATIC_HEADROOM_DB)
             } else {
                 0f
             }
         } else {
             if (isBluetooth && boost > BLUETOOTH_SAFE_BOOST_DB) {
-                ((boost - BLUETOOTH_SAFE_BOOST_DB) * 0.75f).coerceIn(0f, MAX_HEADROOM_DB)
+                ((boost - BLUETOOTH_SAFE_BOOST_DB) * 0.75f).coerceIn(0f, MAX_STATIC_HEADROOM_DB)
             } else {
                 0f
             }
         }
     }
 
+    /** Pico positivo combinado de la respuesta de las bandas activas. */
+    fun peakResponseBoostDb(
+        gainsDb: FloatArray,
+        bands: List<EqBand>,
+        sampleRateHz: Float,
+        responseModel: ResponseModel
+    ): Float {
+        val bandCount = minOf(gainsDb.size, bands.size)
+        if (bandCount == 0) return 0f
+
+        if (responseModel == ResponseModel.ANDROID_DYNAMICS_PROCESSING) {
+            return (0 until bandCount).maxOfOrNull { gainsDb[it].coerceAtLeast(0f) } ?: 0f
+        }
+
+        val fs = if (sampleRateHz > 1_000f) sampleRateHz else 48_000f
+        val maxHz = MAX_HZ.coerceAtMost(fs * 0.49f)
+        if (maxHz <= MIN_HZ) return 0f
+
+        fun combinedGainAt(frequencyHz: Float): Float = (0 until bandCount).sumOf { index ->
+            val gain = gainsDb[index]
+            if (abs(gain) < 0.05f) 0.0 else peakingMagnitudeDb(
+                frequencyHz = frequencyHz,
+                centerHz = bands[index].frequencyHz,
+                gainDb = gain,
+                q = bands[index].q,
+                sampleRateHz = fs
+            ).toDouble()
+        }.toFloat()
+
+        var peak = 0f
+        val steps = 512
+        for (step in 0..steps) {
+            val fraction = step.toFloat() / steps
+            val frequency = MIN_HZ * Math.pow((maxHz / MIN_HZ).toDouble(), fraction.toDouble()).toFloat()
+            peak = max(peak, combinedGainAt(frequency))
+        }
+        for (index in 0 until bandCount) {
+            peak = max(peak, combinedGainAt(bands[index].frequencyHz))
+        }
+        return peak.coerceAtLeast(0f)
+    }
+
     /** Ganancia global de entrada: preamp manual menos headroom, aplicado una sola vez. */
-    fun flatGainDb(state: EqualizerState, gainsDb: FloatArray, isBluetooth: Boolean): Float {
+    fun flatGainDb(
+        state: EqualizerState,
+        gainsDb: FloatArray,
+        isBluetooth: Boolean,
+        responseModel: ResponseModel = ResponseModel.ANDROID_DYNAMICS_PROCESSING,
+        sampleRateHz: Float = 48_000f
+    ): Float {
         if (state.bypass) return 0f
-        val peak = gainsDb.maxOfOrNull { it.coerceAtLeast(0f) } ?: 0f
+        val peak = peakResponseBoostDb(
+            gainsDb,
+            activeBands(state, state.bands),
+            sampleRateHz,
+            responseModel
+        )
         return (state.preampDb - headroomDb(state, peak, isBluetooth)).coerceIn(-60f, 36f)
     }
 
@@ -302,7 +355,7 @@ object FrequencyResponse {
         return Snapshot(
             bands = activeBands,
             gainsDb = gains,
-            flatDb = flatGainDb(state, gains, isBluetooth),
+            flatDb = flatGainDb(state, gains, isBluetooth, responseModel, sampleRateHz.toFloat()),
             sampleRateHz = if (sampleRateHz > 1000) sampleRateHz.toFloat() else 48_000f,
             responseModel = responseModel
         )

@@ -272,7 +272,7 @@ class LookaheadTruePeakLimiter {
 private:
     std::atomic<bool> enabled{true};
     std::atomic<float> thresholdDb{-1.5f}; // Default -1.5 dBFS safe ceiling for Bluetooth
-    float thresholdLin = 0.8414f;
+    std::atomic<float> thresholdLin{0.8414f};
     float attack = 0.05f;      // ~1ms fast attack
     float release = 0.0001f;   // ~80ms smooth release
     float currentGain = 1.0f;
@@ -306,7 +306,7 @@ public:
 
     void updateThreshold() {
         float db = thresholdDb.load(std::memory_order_relaxed);
-        thresholdLin = std::pow(10.0f, db / 20.0f);
+        thresholdLin.store(std::pow(10.0f, db / 20.0f), std::memory_order_relaxed);
     }
 
     inline void process(float& inL, float& inR, bool& clipped) {
@@ -321,13 +321,14 @@ public:
         prevInR = inR;
 
         float peak = std::max(estPeakL, estPeakR);
+        const float safeThreshold = thresholdLin.load(std::memory_order_relaxed);
         if (peak > 1.0f) {
             clipped = true;
         }
 
         float targetGain = 1.0f;
-        if (peak > thresholdLin) {
-            targetGain = thresholdLin / peak;
+        if (peak > safeThreshold) {
+            targetGain = safeThreshold / peak;
         }
 
         if (targetGain < currentGain) {

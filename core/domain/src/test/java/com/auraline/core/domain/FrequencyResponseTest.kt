@@ -41,9 +41,9 @@ class FrequencyResponseTest {
         val state = EqualizerState(bands = boosted, preampDb = 6f, autoPreamp = true)
 
         val snapshot = FrequencyResponse.snapshot(state, boosted, 48_000, false)
-        // pico +12 dB -> headroom = 12 - 3 + 0.5 = 9.5 dB; preamp 6 - 9.5 = -3.5 dB.
-        assertEquals(9.5f, AutoPreamp.calculateHeadroomDb(state), 0.01f)
-        assertEquals(-3.5f, snapshot.flatDb, 0.01f)
+        // The global compensation is capped at 6 dB so the limiter can handle remaining peaks.
+        assertEquals(6f, AutoPreamp.calculateHeadroomDb(state), 0.01f)
+        assertEquals(0f, snapshot.flatDb, 0.01f)
         assertEquals(
             snapshot.flatDb + snapshot.gainsDb[10],
             snapshot.gainAt(bands[10].frequencyHz),
@@ -147,8 +147,8 @@ class FrequencyResponseTest {
         )
         val snapshot = FrequencyResponse.snapshot(state, mixedBands, 48_000, false)
 
-        // +8 dB peak -> 8 - 3 + 0.5 = 5.5 dB headroom; the -10 dB band does not cancel it.
-        assertEquals(-11.5f, snapshot.flatDb, 0.01f)
+        // +8 dB peak -> 8 - 6 + 0.5 = 2.5 dB headroom; the -10 dB band does not cancel it.
+        assertEquals(-8.5f, snapshot.flatDb, 0.01f)
         assertTrue(snapshot.gainAt(mixedBands[5].frequencyHz) > snapshot.flatDb)
         assertTrue(snapshot.gainAt(mixedBands[17].frequencyHz) < snapshot.flatDb)
     }
@@ -168,6 +168,68 @@ class FrequencyResponseTest {
         val snapshot = FrequencyResponse.snapshot(state, boosted, 48_000, false)
 
         assertEquals(6f, snapshot.flatDb, 0.001f)
+    }
+
+    @Test
+    fun autoHeadroomDoesNotGloballyAttenuateASingleBandByMoreThanSixDb() {
+        val boosted = bands.mapIndexed { index, band ->
+            if (index == 10) band.copy(gainDb = 12f) else band.copy(gainDb = 0f)
+        }
+        val state = EqualizerState(bands = boosted, autoPreamp = true)
+
+        assertEquals(6f, AutoPreamp.calculateHeadroomDb(state), 0.01f)
+        assertEquals(6f, AutoPreamp.calculateHeadroomDb(state, isBluetooth = true), 0.01f)
+    }
+
+    @Test
+    fun moderateSixDbBoostKeepsItsCenterGainWithoutGlobalAttenuation() {
+        val boosted = bands.mapIndexed { index, band ->
+            if (index == 10) band.copy(gainDb = 6f) else band.copy(gainDb = 0f)
+        }
+        val state = EqualizerState(bands = boosted, autoPreamp = true)
+        val snapshot = FrequencyResponse.snapshot(state, boosted, 48_000, false)
+
+        assertEquals(0f, snapshot.flatDb, 0.01f)
+        assertEquals(6f, snapshot.gainAt(boosted[10].frequencyHz), 0.01f)
+    }
+
+    @Test
+    fun nativePeakingFilterProducesRequestedCenterGainForBoostAndCut() {
+        listOf(6f, -6f).forEach { gainDb ->
+            assertEquals(
+                gainDb,
+                FrequencyResponse.peakingMagnitudeDb(
+                    frequencyHz = 1_000f,
+                    centerHz = 1_000f,
+                    gainDb = gainDb,
+                    q = 3.46f,
+                    sampleRateHz = 48_000f
+                ),
+                0.05f
+            )
+        }
+        assertEquals(
+            0f,
+            FrequencyResponse.peakingMagnitudeDb(1_000f, 1_000f, 0f, sampleRateHz = 48_000f),
+            0.001f
+        )
+    }
+
+    @Test
+    fun nativeHeadroomUsesTheCombinedResponseOfOverlappingBands() {
+        val overlappingBands = listOf(
+            EqBand(id = 0, frequencyHz = 1_000f, gainDb = 6f),
+            EqBand(id = 1, frequencyHz = 1_100f, gainDb = 6f)
+        )
+
+        val combinedPeak = FrequencyResponse.peakResponseBoostDb(
+            gainsDb = floatArrayOf(6f, 6f),
+            bands = overlappingBands,
+            sampleRateHz = 48_000f,
+            responseModel = FrequencyResponse.ResponseModel.NATIVE_BIQUAD
+        )
+
+        assertTrue("Los picos solapados deben combinarse en el cálculo de headroom", combinedPeak > 6f)
     }
 
     @Test
