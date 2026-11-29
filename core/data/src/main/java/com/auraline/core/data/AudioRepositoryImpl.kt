@@ -23,7 +23,6 @@ import com.auraline.core.domain.EqFilters
 import com.auraline.core.domain.GateParams
 import com.auraline.core.domain.ModuleState
 import com.auraline.core.domain.OutputAcousticProfiles
-import com.auraline.core.domain.OutputAcousticProfile
 import com.auraline.core.domain.OutputDeviceKind
 import com.auraline.core.domain.OutputRouteSource
 import com.auraline.core.domain.PendingDeviceKindPrompt
@@ -931,18 +930,25 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
         val device = _outputDevices.value.firstOrNull { it.stableKey == deviceKey } ?: return
         if (device.isBuiltInSpeaker) return
 
-        val firstAssignment = deviceProfileStore.kindFor(deviceKey) == null &&
-            deviceProfileStore.load(deviceKey, _state.value) == null &&
-            !profilesPrefs.getBoolean("device_tuned_$deviceKey", false)
+        val savedProfile = deviceProfileStore.load(deviceKey, _state.value)
+        val alreadyTuned = profilesPrefs.getBoolean("device_tuned_$deviceKey", false)
+        val baseState = if (currentProfileDeviceKey == deviceKey) {
+            _state.value
+        } else {
+            savedProfile ?: _state.value
+        }
         deviceProfileStore.setKind(deviceKey, kind)
 
-        if (firstAssignment && _settings.value.profilesByOutput && kind != OutputDeviceKind.UNKNOWN) {
-            val baseState = if (currentProfileDeviceKey == deviceKey) {
-                _state.value
-            } else {
-                loadDeviceProfile(deviceKey) ?: _state.value
-            }
-            val tunedState = applyAcousticTuning(baseState, OutputAcousticProfiles.forKind(kind))
+        val tunedState = if (_settings.value.profilesByOutput) {
+            initialOutputAcousticTuning(
+                state = baseState,
+                kind = kind,
+                alreadyTuned = alreadyTuned
+            )
+        } else {
+            null
+        }
+        if (tunedState != null) {
             if (currentProfileDeviceKey == deviceKey) {
                 saveState(tunedState)
             } else {
@@ -1043,10 +1049,8 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
                     val baseState = existingProfile
                         ?: deviceProfileStore.migrateLegacyRouteProfile(nextKey, device.route, _state.value)
                         ?: _state.value
-                    val stateToRestore = if (existingProfile != null) {
-                        existingProfile
-                    } else {
-                        applyAcousticTuning(
+                    val stateToRestore = if (existingProfile != null) existingProfile else {
+                        applyOutputAcousticTuning(
                             baseState,
                             OutputAcousticProfiles.forKind(OutputDeviceKind.PHONE_SPEAKER)
                         )
@@ -1062,22 +1066,6 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
         } else {
             applyRuntime(_state.value)
         }
-    }
-
-    private fun applyAcousticTuning(state: EqualizerState, profile: OutputAcousticProfile): EqualizerState {
-        val cutoff = clampSubCutoffHz(profile.subCutoffHz)
-        return state.copy(
-            filters = state.filters.copy(
-                hpfEnabled = profile.hpfEnabled,
-                hpfCutoffHz = clampHpfHz(profile.hpfCutoffHz)
-            ),
-            tone = state.tone.copy(
-                subCutoffHz = cutoff,
-                bands = state.tone.bands.map { band ->
-                    if (band.id == "sub") band.copy(frequencyHz = cutoff) else band
-                }
-            )
-        )
     }
 
     override fun setThemePalette(paletteKey: String, accentColor: Int) {
@@ -1221,9 +1209,16 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
 
     private fun restoreDeviceProfile(deviceKey: String) {
         val device = _outputDevices.value.firstOrNull { it.stableKey == deviceKey }
-        val restored = loadDeviceProfile(deviceKey)
-            ?: device?.let { deviceProfileStore.migrateLegacyRouteProfile(deviceKey, it.route, _state.value) }
-        restored?.let(::saveState)
+        val savedProfile = loadDeviceProfile(deviceKey)
+        val migratedProfile = if (savedProfile == null) {
+            device?.let { deviceProfileStore.migrateLegacyRouteProfile(deviceKey, it.route, _state.value) }
+        } else {
+            null
+        }
+        val fallbackState = migratedProfile ?: _state.value
+        val restored = restoreOutputProfile(savedProfile, fallbackState)
+        if (migratedProfile != null) saveDeviceProfile(deviceKey, restored)
+        saveState(restored)
     }
 
     private fun toneBandsToJson(bands: List<ToneParametricBand>): JSONArray = JSONArray().apply {

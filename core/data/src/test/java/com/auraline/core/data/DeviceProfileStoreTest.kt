@@ -3,10 +3,14 @@ package com.auraline.core.data
 import android.content.SharedPreferences
 import com.auraline.core.domain.AudioRoute
 import com.auraline.core.domain.EqualizerState
+import com.auraline.core.domain.EqFilters
+import com.auraline.core.domain.OutputAcousticProfiles
 import com.auraline.core.domain.OutputDeviceKind
+import com.auraline.core.domain.ToneControls
 import com.auraline.core.domain.generateEqualizerBands
 import com.auraline.core.domain.stableOutputDeviceKey
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -82,6 +86,95 @@ class DeviceProfileStoreTest {
         assertNull(store.kindFor(secondKey))
         store.forgetKind(firstKey)
         assertNull(store.kindFor(firstKey))
+    }
+
+    @Test
+    fun omittingThenChoosingPortableSpeakerTunesOnce() {
+        val state = EqualizerState(bands = generateEqualizerBands(25))
+
+        assertNull(initialOutputAcousticTuning(state, OutputDeviceKind.UNKNOWN, false))
+        val tuned = initialOutputAcousticTuning(
+            state,
+            OutputDeviceKind.PORTABLE_SPEAKER,
+            alreadyTuned = false
+        )
+
+        assertEquals(OutputAcousticProfiles.PORTABLE_SPEAKER_HPF_HZ, tuned?.filters?.hpfCutoffHz)
+        assertEquals(OutputAcousticProfiles.PORTABLE_SPEAKER_SUB_HZ, tuned?.tone?.subCutoffHz)
+
+        val manual = tuned!!.copy(
+            filters = tuned.filters.copy(hpfCutoffHz = 85f),
+            tone = tuned.tone.copy(subCutoffHz = 90f)
+        )
+        assertNull(initialOutputAcousticTuning(manual, OutputDeviceKind.PORTABLE_SPEAKER, true))
+        assertEquals(85f, manual.filters.hpfCutoffHz, 0f)
+        assertEquals(90f, manual.tone.subCutoffHz, 0f)
+    }
+
+    @Test
+    fun firstTypeAssignmentTunesAnExistingProfile() {
+        val state = EqualizerState(
+            bands = generateEqualizerBands(25).mapIndexed { index, band ->
+                band.copy(gainDb = if (index == 3) 4f else 0f)
+            },
+            filters = EqFilters(hpfCutoffHz = 80f),
+            tone = ToneControls(subDb = 3f, subCutoffHz = 85f),
+            preampDb = -2f
+        )
+
+        val tuned = initialOutputAcousticTuning(
+            state,
+            OutputDeviceKind.PORTABLE_SPEAKER,
+            alreadyTuned = false
+        )
+
+        assertNotNull(tuned)
+        assertEquals(OutputAcousticProfiles.PORTABLE_SPEAKER_HPF_HZ, tuned!!.filters.hpfCutoffHz, 0f)
+        assertEquals(OutputAcousticProfiles.PORTABLE_SPEAKER_SUB_HZ, tuned.tone.subCutoffHz, 0f)
+        assertEquals(state.bands, tuned.bands)
+        assertEquals(state.tone.subDb, tuned.tone.subDb, 0f)
+        assertEquals(state.preampDb, tuned.preampDb, 0f)
+    }
+
+    @Test
+    fun unprofiledOutputResetsOnlyInheritedAcousticCutoffs() {
+        val inherited = EqualizerState(
+            bands = generateEqualizerBands(25).mapIndexed { index, band ->
+                band.copy(gainDb = if (index == 3) 5f else 0f)
+            },
+            filters = EqFilters(hpfEnabled = true, hpfCutoffHz = OutputAcousticProfiles.PHONE_SPEAKER_HPF_HZ),
+            tone = ToneControls(subDb = 4f, subCutoffHz = OutputAcousticProfiles.PHONE_SPEAKER_SUB_HZ),
+            preampDb = -3f
+        )
+
+        val restored = restoreOutputProfile(savedProfile = null, fallbackState = inherited)
+
+        assertEquals(EqFilters().hpfEnabled, restored.filters.hpfEnabled)
+        assertEquals(EqFilters().hpfCutoffHz, restored.filters.hpfCutoffHz, 0f)
+        assertEquals(ToneControls().subCutoffHz, restored.tone.subCutoffHz, 0f)
+        assertEquals(
+            ToneControls().bands.first { it.id == "sub" }.frequencyHz,
+            restored.tone.bands.first { it.id == "sub" }.frequencyHz,
+            0f
+        )
+        assertEquals(inherited.bands, restored.bands)
+        assertEquals(inherited.tone.subDb, restored.tone.subDb, 0f)
+        assertEquals(inherited.preampDb, restored.preampDb, 0f)
+    }
+
+    @Test
+    fun restoringSavedProfileKeepsItsCutoffsAndManualKindChangeDoesNotRetune() {
+        val state = EqualizerState(
+            bands = generateEqualizerBands(25),
+            filters = EqFilters(hpfCutoffHz = OutputAcousticProfiles.EARBUDS_HPF_HZ),
+            tone = ToneControls(subCutoffHz = 88f)
+        )
+        val manuallyAdjusted = initialOutputAcousticTuning(state, OutputDeviceKind.EARBUDS, false)!!
+            .copy(filters = state.filters.copy(hpfCutoffHz = 77f))
+
+        assertEquals(state, restoreOutputProfile(savedProfile = state, fallbackState = EqualizerState()))
+        assertNull(initialOutputAcousticTuning(manuallyAdjusted, OutputDeviceKind.HEADPHONES, true))
+        assertEquals(77f, manuallyAdjusted.filters.hpfCutoffHz, 0f)
     }
 
     private class MemorySharedPreferences : SharedPreferences {

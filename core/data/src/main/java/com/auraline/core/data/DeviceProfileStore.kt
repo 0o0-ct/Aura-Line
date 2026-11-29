@@ -5,9 +5,13 @@ import com.auraline.core.domain.AudioRoute
 import com.auraline.core.domain.DeviceAudioProfile
 import com.auraline.core.domain.EqualizerState
 import com.auraline.core.domain.EqFilters
+import com.auraline.core.domain.OutputAcousticProfile
+import com.auraline.core.domain.OutputAcousticProfiles
 import com.auraline.core.domain.OutputDeviceKind
 import com.auraline.core.domain.ToneControls
 import com.auraline.core.domain.ToneParametricBand
+import com.auraline.core.domain.clampHpfHz
+import com.auraline.core.domain.clampSubCutoffHz
 import com.auraline.core.domain.deviceAudioProfilePreferenceKey
 import com.auraline.core.domain.deviceKindPreferenceKey
 import com.auraline.core.domain.generateEqualizerBands
@@ -15,6 +19,55 @@ import com.auraline.core.domain.withLegacyBandGains
 import java.io.StringReader
 import java.io.StringWriter
 import java.util.Properties
+
+internal fun initialOutputAcousticTuning(
+    state: EqualizerState,
+    kind: OutputDeviceKind,
+    alreadyTuned: Boolean
+): EqualizerState? {
+    if (alreadyTuned || kind == OutputDeviceKind.UNKNOWN) return null
+    return applyOutputAcousticTuning(state, OutputAcousticProfiles.forKind(kind))
+}
+
+internal fun restoreOutputProfile(savedProfile: EqualizerState?, fallbackState: EqualizerState): EqualizerState {
+    if (savedProfile != null) return savedProfile
+
+    val defaultFilters = EqFilters()
+    val defaultTone = ToneControls()
+    val defaultSubFrequency = defaultTone.bands.firstOrNull { it.id == "sub" }?.frequencyHz
+        ?: defaultTone.subCutoffHz
+    return fallbackState.copy(
+        filters = fallbackState.filters.copy(
+            hpfEnabled = defaultFilters.hpfEnabled,
+            hpfCutoffHz = defaultFilters.hpfCutoffHz
+        ),
+        tone = fallbackState.tone.copy(
+            subCutoffHz = defaultTone.subCutoffHz,
+            bands = fallbackState.tone.bands.map { band ->
+                if (band.id == "sub") band.copy(frequencyHz = defaultSubFrequency) else band
+            }
+        )
+    )
+}
+
+internal fun applyOutputAcousticTuning(
+    state: EqualizerState,
+    profile: OutputAcousticProfile
+): EqualizerState {
+    val cutoff = clampSubCutoffHz(profile.subCutoffHz)
+    return state.copy(
+        filters = state.filters.copy(
+            hpfEnabled = profile.hpfEnabled,
+            hpfCutoffHz = clampHpfHz(profile.hpfCutoffHz)
+        ),
+        tone = state.tone.copy(
+            subCutoffHz = cutoff,
+            bands = state.tone.bands.map { band ->
+                if (band.id == "sub") band.copy(frequencyHz = cutoff) else band
+            }
+        )
+    )
+}
 
 internal class DeviceProfileStore(private val preferences: SharedPreferences) {
 
