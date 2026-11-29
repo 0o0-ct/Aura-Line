@@ -378,6 +378,42 @@ class FrequencyResponseTest {
     }
 
     @Test
+    fun quickToneSlidersDriveTheCurveEvenWithDefaultParametricBands() {
+        val neutral = EqualizerState(
+            bands = bands,
+            filters = EqFilters(hpfEnabled = false),
+            tone = ToneControls(subDb = 0f, bassDb = 0f, midDb = 0f, trebleDb = 0f)
+        )
+
+        fun gainAt(tone: ToneControls, frequencyHz: Float): Float =
+            FrequencyResponse.snapshot(neutral.copy(tone = tone), bands, 48_000, false)
+                .gainAt(frequencyHz)
+
+        val tone = neutral.tone
+        assertTrue(gainAt(tone.copy(subDb = 12f), 40f) > 4f)
+        assertTrue(gainAt(tone.copy(bassDb = 12f), 100f) > 4f)
+        assertTrue(gainAt(tone.copy(midDb = 12f), 1_000f) > 4f)
+        assertTrue(gainAt(tone.copy(trebleDb = 12f), 12_000f) > 4f)
+    }
+
+    @Test
+    fun quickToneSlidersIgnoreTheParametricBandEnableSwitch() {
+        val neutral = EqualizerState(
+            bands = bands,
+            filters = EqFilters(hpfEnabled = false),
+            tone = ToneControls(subDb = 0f, bassDb = 0f, midDb = 0f, trebleDb = 0f)
+        )
+        val disabledBands = neutral.tone.bands.map {
+            if (it.id == "bass") it.copy(enabled = false, gainDb = 0f) else it
+        }
+        val tone = neutral.tone.copy(bands = disabledBands, bassDb = 12f)
+
+        val gain = FrequencyResponse.snapshot(neutral.copy(tone = tone), bands, 48_000, false)
+            .gainAt(100f)
+        assertTrue(gain > 4f)
+    }
+
+    @Test
     fun toneRemainsActiveWhenGraphicEqModuleIsDisabled() {
         val state = EqualizerState(
             bands = bands,

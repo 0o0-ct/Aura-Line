@@ -31,6 +31,13 @@ object FrequencyResponse {
     private const val MAX_BAND_GAIN_DB = 48f
     private const val BLUETOOTH_SAFE_BOOST_DB = 14f
 
+    /**
+     * Ids que los controles rápidos de "Ajustar" gobiernan directamente.
+     * Sus valores `subDb/bassDb/midDb/trebleDb` son la fuente de verdad: las bandas
+     * paramétricas con estos ids solo aportan frecuencia/Q/tipo de filtro.
+     */
+    private val QUICK_TONE_BAND_IDS = setOf("sub", "bass", "mid", "treble")
+
     private data class Biquad(
         val b0: Double,
         val b1: Double,
@@ -193,16 +200,29 @@ object FrequencyResponse {
 
         var toneGain = 0f
         for (band in tone.bands) {
-            if (!band.enabled) continue
-            val frequency = band.frequencyHz.coerceIn(10f, sampleRateHz * 0.49f)
+            val isQuick = band.id in QUICK_TONE_BAND_IDS
+            // Los 4 controles rápidos son independientes del interruptor de la banda
+            // paramétrica: mover "Graves" en Ajustar siempre debe oírse.
+            if (!band.enabled && !isQuick) continue
+            val gainDb = when (band.id) {
+                "sub" -> tone.subDb
+                "bass" -> tone.bassDb
+                "mid" -> tone.midDb
+                "treble" -> tone.trebleDb
+                else -> band.gainDb
+            }
+            // El sub-bajo usa el corte configurable (20–100 Hz), no la frecuencia fija
+            // de la banda paramétrica, para que el deslizador se oía en todo el rango sub.
+            val frequency = (if (band.id == "sub") tone.subCutoffHz else band.frequencyHz)
+                .coerceIn(10f, sampleRateHz * 0.49f)
             val q = band.q.coerceIn(0.1f, 20f)
             toneGain += when (band.filterType) {
-                "LOW_SHELF" -> shelfMagnitudeDb(frequencyHz, frequency, band.gainDb, q, sampleRateHz, true)
-                "HIGH_SHELF" -> shelfMagnitudeDb(frequencyHz, frequency, band.gainDb, q, sampleRateHz, false)
+                "LOW_SHELF" -> shelfMagnitudeDb(frequencyHz, frequency, gainDb, q, sampleRateHz, true)
+                "HIGH_SHELF" -> shelfMagnitudeDb(frequencyHz, frequency, gainDb, q, sampleRateHz, false)
                 "HIGH_PASS" -> passFilterMagnitudeDb(frequencyHz, frequency, q, sampleRateHz, highPass = true)
                 "LOW_PASS" -> passFilterMagnitudeDb(frequencyHz, frequency, q, sampleRateHz, highPass = false)
-                "NOTCH" -> peakingMagnitudeDb(frequencyHz, frequency, -abs(band.gainDb), q, sampleRateHz)
-                else -> peakingMagnitudeDb(frequencyHz, frequency, band.gainDb, q, sampleRateHz)
+                "NOTCH" -> peakingMagnitudeDb(frequencyHz, frequency, -abs(gainDb), q, sampleRateHz)
+                else -> peakingMagnitudeDb(frequencyHz, frequency, gainDb, q, sampleRateHz)
             }
         }
         return toneGain.coerceIn(-MAX_BAND_GAIN_DB, MAX_BAND_GAIN_DB)

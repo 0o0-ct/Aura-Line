@@ -577,10 +577,31 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
         saveState(current.copy(bands = bands, presetName = "Personalizado"))
     }
 
+    /**
+     * Los controles rápidos y las bandas paramétricas son dos vistas del mismo filtro.
+     * Mantenerlas sincronizadas evita que la curva DSP ignore un deslizador cuando
+     * existen bandas paramétricas (que es el estado normal de la app).
+     */
+    private fun syncQuickToneBands(tone: ToneControls): ToneControls {
+        val quickDb = mapOf(
+            "sub" to tone.subDb,
+            "bass" to tone.bassDb,
+            "mid" to tone.midDb,
+            "treble" to tone.trebleDb
+        )
+        return tone.copy(
+            bands = tone.bands.map { band ->
+                quickDb[band.id]?.let { db -> band.copy(gainDb = db, enabled = true) } ?: band
+            }
+        )
+    }
+
     override fun setSubBass(db: Float) {
-        val tone = _state.value.tone
-        val margin = _state.value.gainRangeDb.coerceIn(12f, 36f)
-        saveState(_state.value.copy(tone = tone.copy(subDb = clampToneDb(db, margin))))
+        val current = _state.value
+        val tone = current.tone
+        val margin = current.gainRangeDb.coerceIn(12f, 36f)
+        val clamped = clampToneDb(db, margin)
+        saveState(current.copy(tone = syncQuickToneBands(tone.copy(subDb = clamped))))
     }
 
     /** Corte del paso bajo del sub-bajo (20–100 Hz). */
@@ -599,45 +620,33 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
         val tone = current.tone
         val margin = current.gainRangeDb.coerceIn(12f, 36f)
         val clamped = clampToneDb(bassDb, margin)
-        val updatedBands = tone.bands.map { band ->
-            if (band.id == "bass") band.copy(gainDb = clamped) else band
-        }
-        saveState(current.copy(tone = tone.copy(bassDb = clamped, bands = updatedBands)))
+        saveState(current.copy(tone = syncQuickToneBands(tone.copy(bassDb = clamped))))
     }
 
     override fun setMid(midDb: Float) {
         val current = _state.value
         val tone = current.tone
         val clamped = clampToneDb(midDb, 12f)
-        val updatedBands = tone.bands.map { band ->
-            if (band.id == "mid") band.copy(gainDb = clamped) else band
-        }
-        saveState(current.copy(tone = tone.copy(midDb = clamped, bands = updatedBands)))
+        saveState(current.copy(tone = syncQuickToneBands(tone.copy(midDb = clamped))))
     }
 
     override fun setTreble(trebleDb: Float) {
         val current = _state.value
         val tone = current.tone
         val clamped = clampToneDb(trebleDb, 12f)
-        val updatedBands = tone.bands.map { band ->
-            if (band.id == "treble") band.copy(gainDb = clamped) else band
-        }
-        saveState(current.copy(tone = tone.copy(trebleDb = clamped, bands = updatedBands)))
+        saveState(current.copy(tone = syncQuickToneBands(tone.copy(trebleDb = clamped))))
     }
 
     override fun setTone(bassDb: Float, midDb: Float, trebleDb: Float) {
         val current = _state.value
         val tone = current.tone
         val margin = current.gainRangeDb.coerceIn(12f, 36f)
-        saveState(
-            current.copy(
-                tone = tone.copy(
-                    bassDb = clampToneDb(bassDb, margin),
-                    midDb = clampToneDb(midDb, 12f),
-                    trebleDb = clampToneDb(trebleDb, 12f)
-                )
-            )
+        val updated = tone.copy(
+            bassDb = clampToneDb(bassDb, margin),
+            midDb = clampToneDb(midDb, 12f),
+            trebleDb = clampToneDb(trebleDb, 12f)
         )
+        saveState(current.copy(tone = syncQuickToneBands(updated)))
     }
 
     override fun setToneFrequencies(bassHz: Float, trebleHz: Float) {
@@ -673,11 +682,15 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
             }
         }
         var subDb = tone.subDb
+        var subCutoffHz = tone.subCutoffHz
         var bassDb = tone.bassDb
         var midDb = tone.midDb
         var trebleDb = tone.trebleDb
         when (bandId) {
-            "sub" -> subDb = gainDb.coerceIn(-margin, margin)
+            "sub" -> {
+                subDb = gainDb.coerceIn(-margin, margin)
+                subCutoffHz = frequencyHz.coerceIn(20f, 100f)
+            }
             "bass" -> bassDb = gainDb.coerceIn(-margin, margin)
             "mid" -> midDb = gainDb.coerceIn(-12f, 12f)
             "treble" -> trebleDb = gainDb.coerceIn(-12f, 12f)
@@ -686,6 +699,7 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
             current.copy(
                 tone = tone.copy(
                     subDb = subDb,
+                    subCutoffHz = subCutoffHz,
                     bassDb = bassDb,
                     midDb = midDb,
                     trebleDb = trebleDb,
@@ -827,14 +841,16 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
         }
         val oldBassMax = current.toneBoostMarginDb
         val bassScale = if (oldBassMax > 0f) profile.toneBoostMarginDb / oldBassMax else 1f
-        val newTone = current.tone.copy(
-            subCutoffHz = profile.subCutoffHz,
-            bassFrequencyHz = profile.bassFrequencyHz,
-            trebleFrequencyHz = profile.trebleFrequencyHz,
-            bassDb = profile.defaultBassDb.coerceIn(-profile.toneBoostMarginDb, profile.toneBoostMarginDb),
-            subDb = profile.defaultSubDb.coerceIn(-profile.toneBoostMarginDb, profile.toneBoostMarginDb),
-            midDb = profile.defaultMidDb,
-            trebleDb = profile.defaultTrebleDb
+        val newTone = syncQuickToneBands(
+            current.tone.copy(
+                subCutoffHz = profile.subCutoffHz,
+                bassFrequencyHz = profile.bassFrequencyHz,
+                trebleFrequencyHz = profile.trebleFrequencyHz,
+                bassDb = profile.defaultBassDb.coerceIn(-profile.toneBoostMarginDb, profile.toneBoostMarginDb),
+                subDb = profile.defaultSubDb.coerceIn(-profile.toneBoostMarginDb, profile.toneBoostMarginDb),
+                midDb = profile.defaultMidDb,
+                trebleDb = profile.defaultTrebleDb
+            )
         )
         saveState(
             current.copy(
