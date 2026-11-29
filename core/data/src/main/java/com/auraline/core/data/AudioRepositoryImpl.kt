@@ -22,12 +22,17 @@ import com.auraline.core.domain.EqualizerState
 import com.auraline.core.domain.EqFilters
 import com.auraline.core.domain.GateParams
 import com.auraline.core.domain.ModuleState
+import com.auraline.core.domain.OutputAcousticProfiles
+import com.auraline.core.domain.OutputAcousticProfile
+import com.auraline.core.domain.OutputDeviceKind
+import com.auraline.core.domain.PendingDeviceKindPrompt
 import com.auraline.core.domain.UsageProfiles
 import com.auraline.core.domain.ReverbParams
 import com.auraline.core.domain.ReverbPresets
 import com.auraline.core.domain.StereoControls
 import com.auraline.core.domain.SUB_BOOST_MAX_DB
 import com.auraline.core.domain.ToneControls
+import com.auraline.core.domain.ToneParametricBand
 import com.auraline.core.domain.VolumeControls
 import com.auraline.core.domain.bandCenterHz
 import com.auraline.core.domain.bandProbeHz
@@ -53,6 +58,9 @@ import com.auraline.core.domain.clampBassCrossHz
 import com.auraline.core.domain.toneBoostMarginFor
 import com.auraline.core.domain.focusFor
 import com.auraline.core.domain.generateEqualizerBands
+import com.auraline.core.domain.defaultToneParametricBands
+import com.auraline.core.domain.requiresOutputDeviceKindPrompt
+import com.auraline.core.domain.suggestedOutputDeviceKind
 import com.auraline.core.domain.withFactoryPreset
 import com.auraline.core.domain.resetAllBandValues
 import com.auraline.core.domain.resetBandValue
@@ -80,6 +88,7 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
         appContext.getSharedPreferences("auraline_presets", Context.MODE_PRIVATE)
     private val profilesPrefs: SharedPreferences =
         appContext.getSharedPreferences("auraline_profiles", Context.MODE_PRIVATE)
+    private val deviceProfileStore = DeviceProfileStore(profilesPrefs)
 
     private val runner = AudioCheckRunner(appContext)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -95,7 +104,10 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
     private val _outputDevices = MutableStateFlow<List<AudioOutputDevice>>(emptyList())
     override val outputDevices: StateFlow<List<AudioOutputDevice>> = _outputDevices.asStateFlow()
 
-    private var currentRoute = AudioRoute.UNKNOWN
+    private val _pendingDeviceKindPrompt = MutableStateFlow<PendingDeviceKindPrompt?>(null)
+    override val pendingDeviceKindPrompt: StateFlow<PendingDeviceKindPrompt?> = _pendingDeviceKindPrompt.asStateFlow()
+
+    private var currentProfileDeviceKey: String? = null
 
     /**
      * Los botones físicos de volumen no tocan nuestro estado: hay que escuchar el ajuste
@@ -124,7 +136,7 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
         AuraLineEngine.initialize(appContext)
         AuraLineEngine.setSelectedOutputDevice(loadedSettings.selectedOutputDeviceId)
         refreshOutputDevices()
-        AuraLineEngine.setState(loadedState)
+        applyRuntime(loadedState)
 
         runCatching {
             appContext.contentResolver.registerContentObserver(
@@ -137,12 +149,7 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
         scope.launch {
             AuraLineEngine.status.collect { status ->
                 refreshOutputDevices(status)
-                if (status.route == currentRoute) return@collect
-                val previous = currentRoute
-                currentRoute = status.route
-                if (!_settings.value.profilesByOutput || previous == AudioRoute.UNKNOWN) return@collect
-                saveRouteProfile(previous)
-                restoreRouteProfile(status.route)
+                updateActiveProfileDevice(status)
             }
         }
     }
@@ -227,6 +234,7 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
     }
 
     override fun saveSettings(settings: AppSettings) {
+        val profilesWereEnabled = _settings.value.profilesByOutput
         _settings.value = settings
         settingsPrefs.edit()
             .putInt("num_bands", settings.numBands)
@@ -250,11 +258,25 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
             .apply()
         AuraLineEngine.setSelectedOutputDevice(settings.selectedOutputDeviceId)
         refreshOutputDevices()
+        if (!profilesWereEnabled && settings.profilesByOutput) currentProfileDeviceKey = null
+        updateActiveProfileDevice(AuraLineEngine.status.value)
+        applyRuntime(_state.value)
     }
 
     private fun applyRuntime(state: EqualizerState) {
-        _state.value = state
-        AuraLineEngine.setState(state)
+        val assignedKind = currentProfileDeviceKey?.let(::kindForDevice)
+        val kind = assignedKind ?: OutputDeviceKind.UNKNOWN
+        val unknownProfileActive = assignedKind == null || assignedKind == OutputDeviceKind.UNKNOWN
+        val acousticProfile = OutputAcousticProfiles.forKind(kind)
+        val effectiveState = state.copy(
+            outputExtraHeadroomDb = acousticProfile.extraHeadroomDb,
+            outputLimiterCeilingDb = acousticProfile.limiterCeilingDb,
+            outputHpfEnabled = if (unknownProfileActive) acousticProfile.hpfEnabled else null,
+            outputHpfCutoffHz = if (unknownProfileActive) acousticProfile.hpfCutoffHz else null,
+            outputSubCutoffHz = if (unknownProfileActive) acousticProfile.subCutoffHz else null
+        )
+        _state.value = effectiveState
+        AuraLineEngine.setState(effectiveState)
     }
 
     private fun persistState(state: EqualizerState) {
@@ -308,7 +330,11 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
             .putBoolean("module_reverb", state.modules.reverb)
             .putBoolean("module_width", state.modules.width)
             .putString("state_bands", state.bands.joinToString(",") { "${it.frequencyHz}:${it.gainDb}" })
+            .putString("state_tone_bands", toneBandsToJson(state.tone.bands).toString())
             .apply()
+        if (_settings.value.profilesByOutput) {
+            currentProfileDeviceKey?.let { saveDeviceProfile(it, state) }
+        }
     }
 
     private fun loadSettings(): AppSettings {
@@ -379,18 +405,10 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
             selectedRoute = p.getInt("state_route", 0),
             presetName = p.getString("state_preset", "Plano") ?: "Plano",
             toneBoostMarginDb = toneBoostMarginFor(_settings.value.usageProfile),
-            tone = ToneControls(
-                subDb = p.getFloat("state_sub", 0f),
-                bassDb = p.getFloat("state_bass", 0f),
-                trebleDb = p.getFloat("state_treble", 0f),
-                midDb = p.getFloat("state_mid", 0f),
-                bassFrequencyHz = p.getFloat("state_bass_hz", 100f).coerceIn(40f, 400f),
-                trebleFrequencyHz = p.getFloat("state_treble_hz", 8000f).coerceIn(2000f, 16000f),
-                subCutoffHz = p.getFloat("state_sub_cutoff", 60f).coerceIn(20f, 100f)
-            ),
+            tone = loadToneControls(p),
             filters = EqFilters(
                 hpfEnabled = p.getBoolean("state_hpf_enabled", true),
-                hpfCutoffHz = p.getFloat("state_hpf_cutoff", 25f).coerceIn(5f, 500f),
+                hpfCutoffHz = p.getFloat("state_hpf_cutoff", 20f).coerceIn(5f, 500f),
                 lpfEnabled = p.getBoolean("state_lpf_enabled", false),
                 lpfCutoffHz = p.getFloat("state_lpf_cutoff", 18000f).coerceIn(4_000f, 24_000f),
                 lowShelfEnabled = p.getBoolean("state_low_shelf_enabled", true),
@@ -910,17 +928,151 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
     override fun setSelectedOutputDevice(deviceId: Int) =
         saveSettings(_settings.value.copy(selectedOutputDeviceId = deviceId))
 
+    override fun setOutputDeviceKind(deviceKey: String, kind: OutputDeviceKind) {
+        if (deviceKey.isBlank()) return
+        val device = _outputDevices.value.firstOrNull { it.stableKey == deviceKey } ?: return
+        if (device.isBuiltInSpeaker) return
+
+        val firstAssignment = deviceProfileStore.kindFor(deviceKey) == null &&
+            deviceProfileStore.load(deviceKey, _state.value) == null &&
+            !profilesPrefs.getBoolean("device_tuned_$deviceKey", false)
+        deviceProfileStore.setKind(deviceKey, kind)
+
+        if (firstAssignment && _settings.value.profilesByOutput) {
+            val baseState = if (currentProfileDeviceKey == deviceKey) {
+                _state.value
+            } else {
+                loadDeviceProfile(deviceKey) ?: _state.value
+            }
+            val tunedState = applyAcousticTuning(baseState, OutputAcousticProfiles.forKind(kind))
+            if (currentProfileDeviceKey == deviceKey) {
+                saveState(tunedState)
+            } else {
+                saveDeviceProfile(deviceKey, tunedState)
+            }
+            profilesPrefs.edit().putBoolean("device_tuned_$deviceKey", true).apply()
+        }
+
+        refreshOutputDevices()
+        updateActiveProfileDevice(AuraLineEngine.status.value)
+        applyRuntime(_state.value)
+    }
+
+    override fun forgetOutputDeviceKind(deviceKey: String) {
+        if (deviceKey.isBlank()) return
+        deviceProfileStore.forgetKind(deviceKey)
+        refreshOutputDevices()
+        updateActiveProfileDevice(AuraLineEngine.status.value)
+        applyRuntime(_state.value)
+    }
+
     private fun refreshOutputDevices(status: EngineStatus = AuraLineEngine.status.value) {
         val selectedId = _settings.value.selectedOutputDeviceId
         val devices = AuraLineEngine.getOutputDevices().map { device ->
+            val savedKind = if (device.isBuiltInSpeaker) {
+                OutputDeviceKind.PHONE_SPEAKER
+            } else {
+                kindForDevice(device.stableKey) ?: OutputDeviceKind.UNKNOWN
+            }
             device.copy(
                 isSelected = selectedId != 0 && device.id == selectedId,
                 isActiveRoute = status.outputRouteConfirmed &&
                     status.activeOutputDeviceId != null &&
-                    device.id == status.activeOutputDeviceId
+                    device.id == status.activeOutputDeviceId,
+                kind = savedKind
             )
         }
         _outputDevices.value = devices
+
+        val previousPrompt = _pendingDeviceKindPrompt.value
+        val stillPending = previousPrompt?.let { prompt ->
+            devices.firstOrNull { it.stableKey == prompt.deviceKey }
+                ?.takeIf { kindForDevice(it.stableKey) == null && !it.isBuiltInSpeaker }
+                ?.let { prompt }
+        }
+        _pendingDeviceKindPrompt.value = stillPending ?: devices.firstOrNull { output ->
+            !output.isBuiltInSpeaker &&
+                requiresOutputDeviceKindPrompt(output.deviceType) &&
+                kindForDevice(output.stableKey) == null
+        }?.let { output ->
+            PendingDeviceKindPrompt(
+                deviceKey = output.stableKey,
+                deviceName = output.displayName,
+                suggestedKind = suggestedOutputDeviceKind(output.deviceType, output.name)
+            )
+        }
+    }
+
+    private fun kindForDevice(deviceKey: String): OutputDeviceKind? {
+        if (deviceKey.isBlank()) return null
+        _outputDevices.value.firstOrNull { it.stableKey == deviceKey && it.isBuiltInSpeaker }?.let {
+            return OutputDeviceKind.PHONE_SPEAKER
+        }
+        return deviceProfileStore.kindFor(deviceKey)
+    }
+
+    private fun activeProfileDeviceKey(status: EngineStatus): String? {
+        val deviceId = if (status.outputRouteConfirmed) {
+            status.activeOutputDeviceId
+        } else {
+            _settings.value.selectedOutputDeviceId.takeIf { it != 0 }
+        }
+        return deviceId?.let { id -> _outputDevices.value.firstOrNull { it.id == id }?.stableKey }
+    }
+
+    private fun updateActiveProfileDevice(status: EngineStatus) {
+        val nextKey = activeProfileDeviceKey(status)
+        val previousKey = currentProfileDeviceKey
+        if (nextKey == previousKey) return
+
+        if (_settings.value.profilesByOutput && previousKey != null) {
+            saveDeviceProfile(previousKey, _state.value)
+        }
+        currentProfileDeviceKey = nextKey
+        if (_settings.value.profilesByOutput && nextKey != null) {
+            val device = _outputDevices.value.firstOrNull { it.stableKey == nextKey }
+            if (device?.isBuiltInSpeaker == true) {
+                val tunedKey = "device_tuned_$nextKey"
+                val existingProfile = deviceProfileStore.load(nextKey, _state.value)
+                if (_settings.value.profilesByOutput && !profilesPrefs.getBoolean(tunedKey, false)) {
+                    val baseState = existingProfile
+                        ?: deviceProfileStore.migrateLegacyRouteProfile(nextKey, device.route, _state.value)
+                        ?: _state.value
+                    val stateToRestore = if (existingProfile != null) {
+                        existingProfile
+                    } else {
+                        applyAcousticTuning(
+                            baseState,
+                            OutputAcousticProfiles.forKind(OutputDeviceKind.PHONE_SPEAKER)
+                        )
+                    }
+                    profilesPrefs.edit().putBoolean(tunedKey, true).apply()
+                    saveState(stateToRestore)
+                } else {
+                    restoreDeviceProfile(nextKey)
+                }
+            } else {
+                restoreDeviceProfile(nextKey)
+            }
+        } else {
+            applyRuntime(_state.value)
+        }
+    }
+
+    private fun applyAcousticTuning(state: EqualizerState, profile: OutputAcousticProfile): EqualizerState {
+        val cutoff = clampSubCutoffHz(profile.subCutoffHz)
+        return state.copy(
+            filters = state.filters.copy(
+                hpfEnabled = profile.hpfEnabled,
+                hpfCutoffHz = clampHpfHz(profile.hpfCutoffHz)
+            ),
+            tone = state.tone.copy(
+                subCutoffHz = cutoff,
+                bands = state.tone.bands.map { band ->
+                    if (band.id == "sub") band.copy(frequencyHz = cutoff) else band
+                }
+            )
+        )
     }
 
     override fun setThemePalette(paletteKey: String, accentColor: Int) {
@@ -1053,22 +1205,83 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
         )
     }
 
-    // --- perfiles por salida ----------------------------------------------
+    // --- perfiles por dispositivo -----------------------------------------
 
-    private fun saveRouteProfile(route: AudioRoute) {
-        val gains = _state.value.bands.joinToString(",") { it.gainDb.toString() }
-        profilesPrefs.edit().putString("gains_${route.name}", gains).apply()
+    private fun saveDeviceProfile(deviceKey: String, state: EqualizerState) {
+        deviceProfileStore.save(deviceKey, state)
     }
 
-    private fun restoreRouteProfile(route: AudioRoute) {
-        val stored = profilesPrefs.getString("gains_${route.name}", null) ?: return
-        val gains = stored.split(",").mapNotNull { it.toFloatOrNull() }
-        if (gains.isEmpty()) return
-        val current = _state.value
-        val bands = current.bands.mapIndexed { index, band ->
-            band.copy(gainDb = gains.getOrElse(index) { band.gainDb })
+    private fun loadDeviceProfile(deviceKey: String): EqualizerState? =
+        deviceProfileStore.load(deviceKey, _state.value)
+
+    private fun restoreDeviceProfile(deviceKey: String) {
+        val device = _outputDevices.value.firstOrNull { it.stableKey == deviceKey }
+        val restored = loadDeviceProfile(deviceKey)
+            ?: device?.let { deviceProfileStore.migrateLegacyRouteProfile(deviceKey, it.route, _state.value) }
+        restored?.let(::saveState)
+    }
+
+    private fun toneBandsToJson(bands: List<ToneParametricBand>): JSONArray = JSONArray().apply {
+        bands.forEach { band ->
+            put(JSONObject()
+                .put("id", band.id)
+                .put("name", band.name)
+                .put("frequency", band.frequencyHz.toDouble())
+                .put("gain", band.gainDb.toDouble())
+                .put("q", band.q.toDouble())
+                .put("type", band.filterType)
+                .put("enabled", band.enabled)
+                .put("color", band.colorHex))
         }
-        saveState(current.copy(bands = bands))
+    }
+
+    private fun toneBandsFromJson(
+        array: JSONArray?,
+        fallback: List<ToneParametricBand>
+    ): List<ToneParametricBand> {
+        if (array == null || array.length() == 0) return fallback
+        return (0 until array.length()).mapNotNull { index ->
+            val saved = array.optJSONObject(index) ?: return@mapNotNull fallback.getOrNull(index)
+            val id = saved.optString("id", "")
+            val base = fallback.firstOrNull { it.id == id } ?: fallback.getOrNull(index) ?: return@mapNotNull null
+            base.copy(
+                id = id.ifBlank { base.id },
+                name = saved.optString("name", base.name),
+                frequencyHz = saved.optDouble("frequency", base.frequencyHz.toDouble()).toFloat(),
+                gainDb = saved.optDouble("gain", base.gainDb.toDouble()).toFloat(),
+                q = saved.optDouble("q", base.q.toDouble()).toFloat(),
+                filterType = saved.optString("type", base.filterType),
+                enabled = saved.optBoolean("enabled", base.enabled),
+                colorHex = saved.optLong("color", base.colorHex)
+            )
+        }
+    }
+
+    private fun loadToneControls(prefs: SharedPreferences): ToneControls {
+        val sub = prefs.getFloat("state_sub", 0f)
+        val bass = prefs.getFloat("state_bass", 0f)
+        val mid = prefs.getFloat("state_mid", 0f)
+        val treble = prefs.getFloat("state_treble", 0f)
+        val savedBands = runCatching { JSONArray(prefs.getString("state_tone_bands", "[]")) }.getOrNull()
+        val bands = toneBandsFromJson(savedBands, defaultToneParametricBands()).map { band ->
+            when (band.id) {
+                "sub" -> band.copy(gainDb = sub)
+                "bass" -> band.copy(gainDb = bass)
+                "mid" -> band.copy(gainDb = mid)
+                "treble" -> band.copy(gainDb = treble)
+                else -> band
+            }
+        }
+        return ToneControls(
+            subDb = sub,
+            bassDb = bass,
+            midDb = mid,
+            trebleDb = treble,
+            bassFrequencyHz = prefs.getFloat("state_bass_hz", 100f).coerceIn(40f, 400f),
+            trebleFrequencyHz = prefs.getFloat("state_treble_hz", 8000f).coerceIn(2000f, 16000f),
+            subCutoffHz = prefs.getFloat("state_sub_cutoff", 50f).coerceIn(20f, 100f),
+            bands = bands
+        )
     }
 
     // --- comprobación acústica --------------------------------------------

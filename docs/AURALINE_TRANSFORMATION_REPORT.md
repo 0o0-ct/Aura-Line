@@ -57,7 +57,7 @@ flowchart TD
 
     subgraph DSPProcessing ["Motor DSP AuraLine"]
         PreEQ["25-Band Parametric PreEQ"]
-        ToneLR4["4-Region Tone Crossover (Linkwitz-Riley LR4)"]
+        ToneRBJ["Quick tone and parametric RBJ biquads"]
         MBC["Multiband Dynamics / Compressor"]
         Limiter["True-Peak Limiter (-0.1 dBFS)"]
     end
@@ -93,24 +93,20 @@ flowchart TD
 
 ## 3. Topología del Motor DSP y Algoritmos Acústicos
 
-### 3.1. Ecualizador Gráfico/Paramétrico de 25 Bandas
-- **Rango:** 20 Hz a 20.000 Hz distribuido con centros logarítmicos estandarizados ISO:
-  `20, 25, 32, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1k, 1.25k, 1.6k, 2k, 2.5k, 3.15k, 4k, 5k, 6.3k, 8k, 10k, 12.5k, 16k, 20k Hz`.
-- **Filtros Biquad Paramétricos (Second-Order IIR):**
-  - Ecuaciones de Robert Bristow-Johnson (RBJ Audio EQ Cookbook).
-  - Implementación con comprobación estricta de estabilidad de polos dentro del círculo unitario z ($|z| < 1$).
-  - Factor Q optimizado proporcional a la separación de un tercio de octava para evitar cancelaciones de fase o picos de resonancia en frecuencias de cruce adyacentes.
+### 3.1. Ecualizador Gráfico de 25 Bandas
+- **Rango:** 20 Hz a 20.000 Hz, con 25 centros logarítmicos uniformes:
+  `20, 27, 36, 47, 63, 84, 112, 150, 200, 267, 356, 474, 632, 843, 1125, 1500, 2000, 2667, 3557, 4743, 6325, 8434, 11247, 14998, 20000 Hz`.
+- En el camino nativo cada centro usa un biquad peaking RBJ con Q adaptativo. `DynamicsProcessing` recibe una rejilla interna de bandas y no expone el mismo Q; ambos backends son aproximaciones distintas de la curva objetivo.
 
 ### 3.2. Mapa de Foco de Instrumentos Graves (15 Recetas Aditivas)
 AuraLine asigna físicamente los instrumentos dominantes en el rango de sub-bajo y graves (20 Hz a 950 Hz):
 - **Recetas Calibradas:** Sub-bajo 808, Bombo Acústico, Bajo Eléctrico Moderno, Bajo Fretless, Contrabajo Jazz, Trombón/Tuba, Toms, Sintetizador Moog, etc.
 - **Comportamiento No Destructivo:** La activación de una receta no destruye la curva de usuario existente; calcula un diferencial aditivo y permite encender/apagar el foco de instrumento con un solo toque (*toggle* reversible).
 
-### 3.3. Moldeado de Tono de 4 Regiones con Filtros Linkwitz-Riley (LR4)
-- Divide el espectro en: **Sub-Bajo**, **Graves**, **Medios** y **Agudos**.
-- Utiliza filtros Linkwitz-Riley de 4º orden (24 dB/octava) formados por cascada de filtros Butterworth de 2º orden. Garantiza:
-  - Respuesta en frecuencia sumada perfectamente plana ($0\text{ dB}$) en la frecuencia de cruce.
-  - Diferencia de fase idéntica ($0^\circ$) entre bandas adyacentes, eliminando cancelaciones acústicas por desplazamiento de fase.
+### 3.3. Controles de Tono y Filtros Auxiliares
+- Los cuatro controles rápidos (`sub`, `bass`, `mid`, `treble`) gobiernan las bandas paramétricas equivalentes de `ToneControls`; las bandas restantes conservan tipo, frecuencia, Q, ganancia y habilitación.
+- El backend nativo procesa esas bandas y los filtros HPF, LPF, low-shelf y high-shelf como biquads RBJ en cascada. No es un crossover Linkwitz-Riley de cuatro vías ni se afirma una suma acústica plana entre transductores.
+- La ruta `DynamicsProcessing` aproxima la curva objetivo con bandas PreEQ y no expone Q para esa etapa; por ello su respuesta no es idéntica a la cascada nativa.
 
 ### 3.4. Cadena de Dinámica: Compresor Multibanda y Limitador True-Peak
 - **True-Peak Limiter:** Opera con un buffer de anticipación (*lookahead*) de 5 ms para detectar picos inter-sample antes de la conversión D/A.
@@ -120,12 +116,22 @@ AuraLine asigna físicamente los instrumentos dominantes en el rango de sub-bajo
 
 ## 4. Gestión de Bluetooth y Perfiles de Salida
 
-AuraLine implementa un receptor dinámico de estado de audio (`AudioDeviceCallback` / `BluetoothProfile.ServiceListener`) que detecta en tiempo real la ruta de salida conectada y aplica el perfil correspondiente:
+AuraLine registra una clave estable por salida (dirección disponible; si falta, nombre de producto y tipo) y guarda por separado sus 25 bandas, tono, filtros y preamp. El ID de ruta de Android es efímero y no se usa como identidad persistente. Si la clave alternativa no distingue dos unidades idénticas, ambas pueden compartir perfil.
 
-1. **Altavoz Integrado:** Curva con filtro pasa-altos a 45 Hz para proteger los transductores microfónicos contra excursión mecánica excesiva y distorsión por intermodulación.
-2. **Auriculares con Cable / DAC USB:** Respuesta en frecuencia de rango completo (20 Hz - 20 kHz) con rango dinámico extendido y sobremuestreo.
-3. **Auriculares Bluetooth (A2DP / LE Audio):** Compensación de ganancia para evitar recortes debidos a codecs con pérdida (SBC, AAC, LDAC, aptX Adaptive, LC3).
-4. **Barras de Sonido y Equipos 5.1:** Modo lineal con imagen estéreo expandida y realce de medios para inteligibilidad vocal.
+Al conectar una salida externa nueva, la app pregunta su tipo; el altavoz integrado se clasifica como `PHONE_SPEAKER` sin aviso. El cableado sugiere auriculares y USB pregunta sin sugerencia; nombres como “Buds”, “TV” o “Flip” solo ofrecen una selección inicial editable. La pregunta queda pendiente en el estado de la app y se muestra al abrir AuraLine; no se envía una notificación del sistema.
+
+Los valores iniciales son puntos de partida ajustables por oído, **no mediciones ni calibraciones**:
+
+| Tipo | HPF | Corte sub | Protección adicional |
+|---|---:|---:|---|
+| `PHONE_SPEAKER` | 90 Hz | 60 Hz | 2 dB de headroom adicional bajo 150 Hz |
+| `EARBUDS` / `HEADPHONES` | 20 Hz | 50 Hz | Ninguna |
+| `PORTABLE_SPEAKER` | 50 Hz | 70 Hz | Techo de limitador de -2 dB |
+| `HOME_SYSTEM` | 20 Hz | 60 Hz | Ninguna |
+| `CAR` | 30 Hz | 60 Hz | Ninguna |
+| `UNKNOWN` | 20 Hz | 50 Hz | Ninguna |
+
+El ajuste de HPF/corte sub se escribe en el perfil solo en su primera clasificación, si los perfiles por salida están habilitados; cambios manuales posteriores se conservan. Headroom y techo de limitador se aplican como protección de salida aunque el guardado por dispositivo esté desactivado. Un techo acústico negativo mantiene activo el limitador salvo en `bypass`. No se consultan `BluetoothClass` ni especificaciones acústicas del fabricante.
 
 ---
 
@@ -196,4 +202,13 @@ AuraLine ha alcanzado un nivel de madurez técnica, estabilidad de audio y pulid
 2. El rack de efectos completa el ecosistema de procesamiento de audio en 4 ventanas intuitivas.
 3. El sistema de temas responde fielmente a las 30 paletas monocromáticas sin interferencia de Android 15.
 4. Las pruebas en el Samsung Galaxy S21 Ultra físico confirman la estabilidad y el rendimiento fluido a 120 Hz.
+
+---
+
+## 9. Límites y Validación de la Corrección de Perfiles y PreEQ
+
+- En los intervalos bajos de `DynamicsProcessing` que abarcan varios centros de fader, la ganancia usa la muestra con mayor magnitud y conserva el signo. En intervalos con cero o un centro se mantiene el muestreo geométrico; la prueba cubre 63 Hz y comprueba que los centros desde 150 Hz no cambian.
+- El camino nativo mantiene 25 biquads gráficos y una matriz fija de 16 biquads auxiliares (cuatro filtros y hasta doce bandas de tono), con coeficientes suavizados. Su estimación de headroom incluye bandas gráficas, filtros y tono; la protección extra se suma únicamente si existe realce bajo 150 Hz.
+- Las pruebas unitarias validan la curva matemática, la separación de perfiles y la migración de ganancias antiguas. No miden salida acústica ni sustituyen pruebas en reproductores, dispositivos Bluetooth/USB o fabricantes distintos; esta corrección no se ha calibrado con micrófono.
+- La sugerencia por nombre puede clasificar mal un producto. Si Android no expone dirección, dispositivos iguales con el mismo nombre/tipo no se pueden distinguir con la clave alternativa; el usuario puede olvidar y volver a asignar el tipo.
 

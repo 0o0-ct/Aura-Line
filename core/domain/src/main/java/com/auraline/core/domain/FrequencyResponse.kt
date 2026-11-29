@@ -235,7 +235,7 @@ object FrequencyResponse {
     fun subBoostDb(state: EqualizerState, frequencyHz: Float): Float =
         shelfMagnitudeDb(
             frequencyHz,
-            state.tone.subCutoffHz,
+            state.processingTone().subCutoffHz,
             state.tone.subDb,
             0.707f,
             48_000f,
@@ -250,8 +250,8 @@ object FrequencyResponse {
         eqActive: Boolean
     ): Float {
         if (state.bypass) return 0f
-        val tone = parametricToneGainDb(state.tone, centerHz)
-        val filters = if (eqActive) auxiliaryFilterGainDb(state.filters, centerHz) else 0f
+        val tone = parametricToneGainDb(state.processingTone(), centerHz)
+        val filters = if (eqActive) auxiliaryFilterGainDb(state.processingFilters(), centerHz) else 0f
         val base = if (eqActive) bandGainDb else 0f
         return (base + filters + tone).coerceIn(-MAX_BAND_GAIN_DB, MAX_BAND_GAIN_DB)
     }
@@ -275,10 +275,10 @@ object FrequencyResponse {
                     sampleRateHz = fs
                 ).toDouble()
             }
-            gain += auxiliaryFilterGainDb(state.filters, frequency, fs).toDouble()
+            gain += auxiliaryFilterGainDb(state.processingFilters(), frequency, fs).toDouble()
         }
 
-        gain += parametricToneGainDb(state.tone, frequency, fs).toDouble()
+        gain += parametricToneGainDb(state.processingTone(), frequency, fs).toDouble()
         return gain.toFloat().coerceIn(-MAX_BAND_GAIN_DB, MAX_BAND_GAIN_DB)
     }
 
@@ -289,11 +289,14 @@ object FrequencyResponse {
     )
 
     /**
-     * Rejilla para PreEq: cada banda muestrea la curva en el centro de su intervalo.
+     * Rejilla para PreEq: cada banda muestrea la curva en su centro geométrico. En las
+     * bandas graves que contienen varios centros de fader también se prueban esos centros
+     * y se conserva la ganancia con mayor magnitud y su signo; los faders de ese bloque
+     * comparten deliberadamente la respuesta de una sola banda DP.
      *
      * Android reparte el PreEq en bins FFT de ~47 Hz y descarta las bandas más finas.
      * Por eso los primeros intervalos se ensanchan hasta al menos un bin; el resto
-     * conserva el espaciado logarítmico. Sin esto, realzar 20/27/36 Hz no se oía.
+     * conserva el espaciado logarítmico.
      */
     fun androidPreEqGrid(
         state: EqualizerState,
@@ -323,10 +326,22 @@ object FrequencyResponse {
                 else -> (cursorHz * ratio).coerceAtMost(maxHz)
             }
             val centerHz = sqrt(cursorHz * cutoffHz)
+            val centerGain = curveGainDb(state, centerHz, fs)
+            val faderCenters = if (cursorHz < 150f) {
+                EQUALIZER_BAND_CENTERS_HZ.filter { it >= cursorHz && it <= cutoffHz && it <= 150f }
+            } else {
+                emptyList()
+            }
+            val sampledGain = if (faderCenters.size > 1) {
+                (listOf(centerGain) + faderCenters.map { curveGainDb(state, it, fs) })
+                    .maxByOrNull(::abs) ?: centerGain
+            } else {
+                centerGain
+            }
             val band = DynamicsProcessingBand(
                 cutoffFrequencyHz = cutoffHz,
                 centerFrequencyHz = centerHz,
-                gainDb = curveGainDb(state, centerHz, fs)
+                gainDb = sampledGain
             )
             cursorHz = cutoffHz
             band
@@ -391,11 +406,16 @@ object FrequencyResponse {
     }
 
     /** Headroom que el motor resta al preamp. Espejo de `AuraLineEngine.headroomDb`. */
-    fun headroomDb(state: EqualizerState, peakBoostDb: Float, isBluetooth: Boolean): Float {
+    fun headroomDb(
+        state: EqualizerState,
+        peakBoostDb: Float,
+        isBluetooth: Boolean,
+        sampleRateHz: Float = 48_000f
+    ): Float {
         if (state.bypass) return 0f
         val boost = peakBoostDb.coerceAtLeast(0f)
         val codecMargin = if (isBluetooth) 2.0f else 0.5f
-        return if (state.autoPreamp) {
+        val baseHeadroom = if (state.autoPreamp) {
             if (boost > TARGET_HEADROOM_DB) {
                 (boost - TARGET_HEADROOM_DB + codecMargin).coerceIn(0f, MAX_STATIC_HEADROOM_DB)
             } else {
@@ -408,6 +428,12 @@ object FrequencyResponse {
                 0f
             }
         }
+        val lowBoost = (0..64).maxOfOrNull { step ->
+            val frequency = 20f + (130f * step / 64f)
+            curveGainDb(state, frequency, sampleRateHz).coerceAtLeast(0f)
+        } ?: 0f
+        val profileMargin = if (lowBoost > 0.05f) state.outputExtraHeadroomDb.coerceAtLeast(0f) else 0f
+        return baseHeadroom + profileMargin
     }
 
     /** Pico positivo combinado de la respuesta de las bandas activas. */
@@ -452,8 +478,51 @@ object FrequencyResponse {
         return peak.coerceAtLeast(0f)
     }
 
+    /** Pico real aproximado de la cascada nativa: bandas peaking más filtros y tono RBJ. */
+    fun nativePeakResponseBoostDb(
+        state: EqualizerState,
+        gainsDb: FloatArray,
+        bands: List<EqBand>,
+        sampleRateHz: Float
+    ): Float {
+        if (state.bypass) return 0f
+        val bandCount = minOf(gainsDb.size, bands.size)
+        val fs = if (sampleRateHz > 1_000f) sampleRateHz else 48_000f
+        val maxHz = MAX_HZ.coerceAtMost(fs * 0.49f)
+
+        fun combinedGainAt(frequencyHz: Float): Float {
+            var gain = 0f
+            if (state.modules.equalizer) {
+                for (index in 0 until bandCount) {
+                    val bandGain = gainsDb[index]
+                    if (abs(bandGain) >= 0.05f) {
+                        gain += peakingMagnitudeDb(
+                            frequencyHz,
+                            bands[index].frequencyHz,
+                            bandGain,
+                            eqBandQForFrequency(bands[index].frequencyHz),
+                            fs
+                        )
+                    }
+                }
+                gain += auxiliaryFilterGainDb(state.processingFilters(), frequencyHz, fs)
+            }
+            gain += parametricToneGainDb(state.processingTone(), frequencyHz, fs)
+            return gain
+        }
+
+        var peak = 0f
+        val steps = 1_024
+        for (step in 0..steps) {
+            val fraction = step.toDouble() / steps
+            val frequency = (MIN_HZ * Math.pow((maxHz / MIN_HZ).toDouble(), fraction)).toFloat()
+            peak = max(peak, combinedGainAt(frequency))
+        }
+        for (band in bands) peak = max(peak, combinedGainAt(band.frequencyHz))
+        return peak.coerceAtLeast(0f)
+    }
+
     /** Ganancia global de entrada: preamp manual menos headroom, aplicado una sola vez. */
-    @Suppress("UNUSED_PARAMETER")
     fun flatGainDb(
         state: EqualizerState,
         gainsDb: FloatArray,
@@ -462,8 +531,12 @@ object FrequencyResponse {
         sampleRateHz: Float = 48_000f
     ): Float {
         if (state.bypass) return 0f
-        val peak = peakCurveBoostDb(state, sampleRateHz)
-        return (state.preampDb - headroomDb(state, peak, isBluetooth)).coerceIn(-60f, 36f)
+        val peak = if (responseModel == ResponseModel.NATIVE_BIQUAD) {
+            nativePeakResponseBoostDb(state, gainsDb, activeBands(state, state.bands), sampleRateHz)
+        } else {
+            peakCurveBoostDb(state, sampleRateHz)
+        }
+        return (state.preampDb - headroomDb(state, peak, isBluetooth, sampleRateHz)).coerceIn(-60f, 36f)
     }
 
     /**

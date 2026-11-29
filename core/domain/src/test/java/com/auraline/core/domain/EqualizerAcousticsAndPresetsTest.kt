@@ -11,7 +11,7 @@ class EqualizerAcousticsAndPresetsTest {
     fun testEqFiltersDefaultsArePresentAndNeutral() {
         val state = EqualizerState()
         assertEquals(true, state.filters.hpfEnabled)
-        assertEquals(25f, state.filters.hpfCutoffHz, 0.01f)
+        assertEquals(20f, state.filters.hpfCutoffHz, 0.01f)
         assertEquals(false, state.filters.lpfEnabled)
         assertEquals(0f, state.filters.lowShelfGainDb, 0.01f)
         assertEquals(0f, state.filters.highShelfGainDb, 0.01f)

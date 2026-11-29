@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.auraline.app.R
 import com.auraline.app.domain.AuraLineViewModel
+import com.auraline.core.domain.AudioOutputDevice
 import com.auraline.core.ui.components.AuraCard
 import com.auraline.core.ui.components.AuraSliderRow
 import com.auraline.core.ui.components.AuraSwitch
@@ -70,7 +71,8 @@ import com.auraline.core.ui.theme.AuraTheme
 @Composable
 fun SettingsScreen(
     viewModel: AuraLineViewModel,
-    onOpenDiagnostics: () -> Unit = {}
+    onOpenDiagnostics: () -> Unit = {},
+    onConfigureOutputDevice: (AudioOutputDevice) -> Unit = {}
 ) {
     val colors = AuraTheme.colors
     val haptic = hapticFeedback()
@@ -283,11 +285,25 @@ fun SettingsScreen(
                         append(device.typeLabel)
                         if (device.isActiveRoute) append(" · ruta activa confirmada")
                         if (device.isSelected) append(" · seleccionada")
+                        append(" · ${device.kind.label}")
                     },
                     selected = device.isSelected,
                     active = device.isActiveRoute,
                     onClick = { viewModel.setSelectedOutputDevice(device.id) }
                 )
+                if (!device.isBuiltInSpeaker) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(onClick = { onConfigureOutputDevice(device) }) {
+                            Text("Cambiar tipo", color = colors.accent)
+                        }
+                        TextButton(onClick = { viewModel.forgetOutputDeviceKind(device.stableKey) }) {
+                            Text("Olvidar", color = colors.textSecondary)
+                        }
+                    }
+                }
             }
 
             if (settings.selectedOutputDeviceId != 0 && outputDevices.none { it.id == settings.selectedOutputDeviceId }) {

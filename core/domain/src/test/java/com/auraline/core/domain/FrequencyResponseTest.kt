@@ -106,7 +106,7 @@ class FrequencyResponseTest {
 
     @Test
     fun androidHighDensityGridSamplesTheSharedCurveAtGeometricBandCenters() {
-        val centersHz = listOf(63f, 200f, 1_125f, 6_325f)
+        val centersHz = listOf(200f, 1_125f, 6_325f)
 
         centersHz.forEach { centerHz ->
             val targetIndex = bands.indices.minByOrNull {
@@ -133,6 +133,92 @@ class FrequencyResponseTest {
             assertEquals(expected, sampledBand.gainDb, 0.001f)
             assertEquals(20_000f, grid.last().cutoffFrequencyHz, 0.01f)
         }
+    }
+
+    @Test
+    fun androidGridPreservesThe63HzFaderBoostInItsWideLowBand() {
+        val targetIndex = bands.indexOfFirst { it.frequencyHz == 63f }
+        val boosted = bands.mapIndexed { index, band ->
+            band.copy(gainDb = if (index == targetIndex) 6f else 0f)
+        }
+        val state = EqualizerState(
+            bands = boosted,
+            filters = EqFilters(
+                hpfEnabled = false,
+                lpfEnabled = false,
+                lowShelfEnabled = false,
+                highShelfEnabled = false
+            ),
+            tone = ToneControls(bands = emptyList()),
+            autoPreamp = false
+        )
+
+        val band = FrequencyResponse.androidPreEqGrid(state, 64, 48_000f)
+            .first { it.cutoffFrequencyHz >= 63f }
+
+        assertTrue("63 Hz should retain at least +4 dB", band.gainDb >= 4f)
+    }
+
+    @Test
+    fun androidGridDoesNotReplaceCenterSamplesAbove150Hz() {
+        val targetIndex = bands.indexOfFirst { it.frequencyHz == 200f }
+        val boosted = bands.mapIndexed { index, band ->
+            band.copy(gainDb = if (index == targetIndex) 6f else 0f)
+        }
+        val state = EqualizerState(
+            bands = boosted,
+            filters = EqFilters(hpfEnabled = false, lpfEnabled = false),
+            tone = ToneControls(bands = emptyList()),
+            autoPreamp = false
+        )
+        listOf(64, 48, 32, 25, 24, 20).forEach { bandCount ->
+            val grid = FrequencyResponse.androidPreEqGrid(state, bandCount, 48_000f)
+
+            grid.forEachIndexed { index, band ->
+                val lowerHz = if (index == 0) 20f else grid[index - 1].cutoffFrequencyHz
+                if (lowerHz >= 150f) {
+                    assertEquals(
+                        FrequencyResponse.curveGainDb(state, band.centerFrequencyHz, 48_000f),
+                        band.gainDb,
+                        0.001f
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun nativeTonePeakAndProfileHeadroomAreCountedOnce() {
+        val state = EqualizerState(
+            bands = bands,
+            tone = ToneControls(bassDb = 12f),
+            filters = EqFilters(
+                hpfEnabled = false,
+                lpfEnabled = false,
+                lowShelfEnabled = false,
+                highShelfEnabled = false
+            ),
+            autoPreamp = true,
+            outputExtraHeadroomDb = 2f
+        )
+        val nativeGains = FloatArray(state.numBands)
+
+        val peak = FrequencyResponse.nativePeakResponseBoostDb(
+            state,
+            nativeGains,
+            FrequencyResponse.activeBands(state, state.bands),
+            48_000f
+        )
+        val flatGain = FrequencyResponse.flatGainDb(
+            state,
+            nativeGains,
+            isBluetooth = false,
+            responseModel = FrequencyResponse.ResponseModel.NATIVE_BIQUAD,
+            sampleRateHz = 48_000f
+        )
+
+        assertEquals(12f, peak, 0.1f)
+        assertEquals(-8f, flatGain, 0.2f)
     }
 
     @Test
@@ -313,8 +399,8 @@ class FrequencyResponseTest {
         val state = EqualizerState(bands = bands)
         val snapshot = FrequencyResponse.snapshot(state, bands, 48_000, false)
 
-        // A 20 Hz, el HPF Butterworth de 2.º orden a 25 Hz atenúa aproximadamente 5.37 dB.
-        assertEquals(-5.37f, FrequencyResponse.auxiliaryFilterGainDb(state.filters, 20f), 0.05f)
+        // A 20 Hz, el HPF Butterworth de 2.º orden a 20 Hz atenúa aproximadamente 3.01 dB.
+        assertEquals(-3.01f, FrequencyResponse.auxiliaryFilterGainDb(state.filters, 20f), 0.05f)
         assertTrue(snapshot.gainAt(20f) < -1f)
     }
 

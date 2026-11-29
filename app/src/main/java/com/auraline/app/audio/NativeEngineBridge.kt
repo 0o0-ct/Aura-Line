@@ -11,10 +11,15 @@ import com.auraline.core.audio.AuraLineEngine
 import com.auraline.core.domain.EqualizerState
 import com.auraline.core.domain.FrequencyResponse
 import com.auraline.core.domain.OboeOutputStatus
+import com.auraline.core.domain.ToneParametricBand
 import com.auraline.core.domain.bandCenterHz
 import com.auraline.core.domain.eqBandQForFrequency
 import com.auraline.core.domain.generateEqualizerBands
+import com.auraline.core.domain.isOutputLimiterEnabled
+import com.auraline.core.domain.processingFilters
+import com.auraline.core.domain.processingTone
 import com.auraline.core.domain.requiresBluetoothHeadroom
+import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -66,6 +71,7 @@ object NativeEngineBridge {
     @Volatile private var selectedOutputDeviceId = 0
     @Volatile private var latestState: EqualizerState? = null
     @Volatile private var outputRouteRequiresBluetoothHeadroom = true
+    @Volatile private var auxBiquadApiUnavailable = false
     private var deviceCallback: AudioDeviceCallback? = null
     private val outputDeviceStatusBuffer = IntArray(3)
     private var lastOutputDeviceStatus: OboeOutputStatus? = null
@@ -141,7 +147,10 @@ object NativeEngineBridge {
 
             val bands = FrequencyResponse.activeBands(state, state.bands)
             val numBands = bands.size
-            val nativeGains = FrequencyResponse.effectiveBandGains(state, bands)
+            val eqEnabled = !state.bypass && state.modules.equalizer
+            val nativeGains = FloatArray(numBands) { index ->
+                if (eqEnabled && bands[index].enabled) bands[index].gainDb else 0f
+            }
             val isBluetooth = outputRouteRequiresBluetoothHeadroom
             NativeEngine.setBluetoothRoute(isBluetooth)
             NativeEngine.setPreampGain(
@@ -165,10 +174,7 @@ object NativeEngineBridge {
                 )
             }
 
-            // Auxiliary EQ Filters: HPF / LPF / shelves, gobernados por el módulo de EQ y el bypass.
-            // Nota: la lib `auralinedsp` no expone `setEqFilters`; los filtros auxiliares
-            // (HPF/LPF/shelves) se aplican en el motor `DynamicsProcessing`. No llamar aquí:
-            // lanzaría `UnsatisfiedLinkError` por evento y abortaría el resto de la sincronización.
+            configureAuxBiquads(state)
 
             // Dynamics: el interruptor maestro de efectos también gobierna la cadena nativa,
             // igual que DynamicsProcessing. Sin esto, el motor de captura comprimía y abría
@@ -212,20 +218,106 @@ object NativeEngineBridge {
 
             // Limiter
             NativeEngine.setLimiter(
-                enabled = state.modules.limiter && !state.bypass,
+                enabled = state.isOutputLimiterEnabled(),
                 ceilingDb = if (isBluetooth) {
-                    minOf(-1.5f, comp.limiterCeiling.coerceIn(-12f, 0f))
+                    minOf(-1.5f, comp.limiterCeiling.coerceIn(-12f, 0f), state.outputLimiterCeilingDb)
                 } else {
-                    comp.limiterCeiling.coerceIn(-12f, -0.2f)
+                    minOf(comp.limiterCeiling.coerceIn(-12f, -0.2f), state.outputLimiterCeilingDb)
                 }
             )
-
-            // Nota: `setBassEnhancement` / `setSubBass` / `setBassMono` no están implementadas
-            // en la lib `auralinedsp`; el bass processing vive en el motor `DynamicsProcessing`.
 
             _telemetry.value = _telemetry.value.copy(isBypass = state.bypass)
         } catch (t: Throwable) {
             Log.w(TAG, "Error sincronizando estado con NativeEngine: ${t.message}")
+        }
+    }
+
+    private data class AuxBiquadConfig(
+        val type: Int,
+        val frequencyHz: Float,
+        val gainDb: Float,
+        val q: Float,
+        val enabled: Boolean
+    )
+
+    private fun configureAuxBiquads(state: EqualizerState) {
+        val eqEnabled = !state.bypass && state.modules.equalizer
+        val filters = state.processingFilters()
+        val configs = ArrayList<AuxBiquadConfig>(16)
+        configs += AuxBiquadConfig(0, filters.hpfCutoffHz, 0f, 0.707f, eqEnabled && filters.hpfEnabled)
+        configs += AuxBiquadConfig(1, filters.lpfCutoffHz, 0f, 0.707f, eqEnabled && filters.lpfEnabled)
+        configs += AuxBiquadConfig(
+            2, filters.lowShelfHz, filters.lowShelfGainDb, 0.707f,
+            eqEnabled && filters.lowShelfEnabled && kotlin.math.abs(filters.lowShelfGainDb) >= 0.05f
+        )
+        configs += AuxBiquadConfig(
+            3, filters.highShelfHz, filters.highShelfGainDb, 0.707f,
+            eqEnabled && filters.highShelfEnabled && kotlin.math.abs(filters.highShelfGainDb) >= 0.05f
+        )
+
+        val tone = state.processingTone()
+        val toneBands = tone.bands.ifEmpty { fallbackToneBands(state.copy(tone = tone)) }
+        toneBands.take(12).forEach { band ->
+            val quick = band.id in setOf("sub", "bass", "mid", "treble")
+            val gain = when (band.id) {
+                "sub" -> tone.subDb
+                "bass" -> tone.bassDb
+                "mid" -> tone.midDb
+                "treble" -> tone.trebleDb
+                else -> band.gainDb
+            }
+            val frequency = if (band.id == "sub") tone.subCutoffHz else band.frequencyHz
+            val type = when (band.filterType.uppercase(Locale.ROOT)) {
+                "HIGH_PASS" -> 0
+                "LOW_PASS" -> 1
+                "LOW_SHELF" -> 2
+                "HIGH_SHELF" -> 3
+                "NOTCH" -> 5
+                else -> 4
+            }
+            val typeNeedsNoGain = type == 0 || type == 1 || type == 5
+            configs += AuxBiquadConfig(
+                type = type,
+                frequencyHz = frequency,
+                gainDb = if (type == 5) -kotlin.math.abs(gain) else gain,
+                q = band.q,
+                enabled = !state.bypass && (band.enabled || quick) && (typeNeedsNoGain || kotlin.math.abs(gain) >= 0.05f)
+            )
+        }
+
+        while (configs.size < 16) configs += AuxBiquadConfig(4, 1_000f, 0f, 0.707f, false)
+        configs.take(16).forEachIndexed { index, config ->
+            setAuxBiquadSafely(index, config)
+        }
+    }
+
+    private fun fallbackToneBands(state: EqualizerState): List<ToneParametricBand> {
+        val low = state.tone.bassFrequencyHz.coerceIn(20f, 1_000f)
+        val high = state.tone.trebleFrequencyHz.coerceIn(low + 50f, 20_000f)
+        val mid = kotlin.math.sqrt(low * high)
+        val midQ = (mid / (high - low)).coerceIn(0.1f, 20f)
+        return listOf(
+            ToneParametricBand("sub", "Subgraves", state.tone.subCutoffHz, state.tone.subDb, 0.707f, "LOW_SHELF"),
+            ToneParametricBand("bass", "Graves", low, state.tone.bassDb, 0.707f, "LOW_SHELF"),
+            ToneParametricBand("mid", "Medios", mid, state.tone.midDb, midQ, "PEAKING"),
+            ToneParametricBand("treble", "Agudos", high, state.tone.trebleDb, 0.707f, "HIGH_SHELF")
+        )
+    }
+
+    private fun setAuxBiquadSafely(index: Int, config: AuxBiquadConfig) {
+        if (auxBiquadApiUnavailable) return
+        try {
+            NativeEngine.setAuxBiquad(
+                index,
+                config.type,
+                config.frequencyHz,
+                config.gainDb,
+                config.q,
+                config.enabled
+            )
+        } catch (error: UnsatisfiedLinkError) {
+            auxBiquadApiUnavailable = true
+            Log.w(TAG, "La biblioteca nativa no expone setAuxBiquad: ${error.message}")
         }
     }
 

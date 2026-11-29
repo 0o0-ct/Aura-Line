@@ -60,7 +60,7 @@ data class EqBand(
  */
 data class EqFilters(
     val hpfEnabled: Boolean = true,
-    val hpfCutoffHz: Float = 25f,
+    val hpfCutoffHz: Float = 20f,
     val lpfEnabled: Boolean = false,
     val lpfCutoffHz: Float = 18000f,
     val lowShelfEnabled: Boolean = true,
@@ -178,7 +178,7 @@ data class ToneParametricBand(
 fun defaultToneParametricBands(): List<ToneParametricBand> = listOf(
     // Sub: estantería profunda hasta 30 Hz. Graves: campana de cuerpo en 100 Hz.
     // Así Sub no suena igual que Graves (la estantería de Graves llegaba hasta DC).
-    ToneParametricBand("sub", "Subgraves", 30f, 0f, 0.707f, "LOW_SHELF", true, 0xFF9C27B0L),
+    ToneParametricBand("sub", "Subgraves", 50f, 0f, 0.707f, "LOW_SHELF", true, 0xFF9C27B0L),
     ToneParametricBand("deep_bass", "Grave profundo", 50f, 0f, 1.0f, "PEAKING", true, 0xFF3F51B5L),
     ToneParametricBand("bass", "Graves", 100f, 0f, 1.0f, "PEAKING", true, 0xFF2196F3L),
     ToneParametricBand("low_mid", "Medios graves", 250f, 0f, 1.0f, "PEAKING", true, 0xFF00BCD4L),
@@ -205,7 +205,7 @@ data class ToneControls(
      * Corte del paso bajo del sub-bajo (Hz). El refuerzo de sub no se limita ya a la primera
      * banda del ecualizador: se aplica como shelf propio hasta esta frecuencia, ajustable.
      */
-    val subCutoffHz: Float = 30f,
+    val subCutoffHz: Float = 50f,
     /** Intensidad del Bass Enhancement (0-1). */
     val bassEnhancementAmount: Float = 0.5f,
     /** Frecuencia de corte para Bass Enhancement (Hz). */
@@ -313,8 +313,30 @@ data class EqualizerState(
     val selectedRoute: Int = 0, // 0=speaker, 1=headphones, 2=bluetooth, 3=usb
     val presetName: String = "Plano",
     /** Margen de realce de Graves y Sub-bajo según el perfil de uso activo. */
-    val toneBoostMarginDb: Float = 12f
+    val toneBoostMarginDb: Float = 12f,
+    /** Protección transitoria del dispositivo conectado; no forma parte del preset del usuario. */
+    val outputExtraHeadroomDb: Float = 0f,
+    /** Techo acústico transitorio; 0 deja intacto el techo elegido por el usuario. */
+    val outputLimiterCeilingDb: Float = 0f,
+    /** Afinación de reserva mientras aún no se ha clasificado una salida externa. */
+    val outputHpfEnabled: Boolean? = null,
+    val outputHpfCutoffHz: Float? = null,
+    val outputSubCutoffHz: Float? = null
 )
+
+fun EqualizerState.processingFilters(): EqFilters {
+    if (outputHpfEnabled == null && outputHpfCutoffHz == null) return filters
+    return filters.copy(
+        hpfEnabled = outputHpfEnabled ?: filters.hpfEnabled,
+        hpfCutoffHz = outputHpfCutoffHz ?: filters.hpfCutoffHz
+    )
+}
+
+fun EqualizerState.processingTone(): ToneControls =
+    outputSubCutoffHz?.let { tone.copy(subCutoffHz = it) } ?: tone
+
+fun EqualizerState.isOutputLimiterEnabled(): Boolean =
+    !bypass && (modules.limiter || outputLimiterCeilingDb < 0f)
 
 // ---------------------------------------------------------------------------
 // Rangos seguros: la UI y el repositorio usan SIEMPRE estas funciones. Así un

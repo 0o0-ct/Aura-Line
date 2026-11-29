@@ -42,7 +42,8 @@ Capturas en [`docs/capturas`](docs/capturas). APKs compilados en [`dist/`](dist/
 ### ⚙️ 4. Ajustes y Personalización
 - **Barra de Navegación Flotante de Cápsula Única**: Dock flotante con elevación suave de 16 dp y eliminación total de capas dobles o bordes internos superpuestos.
 - **30 Paletas de Color Monocromáticas**: Paletas de alto contraste calibradas con renderizado fiel garantizado en Android 12-15 sin distorsión de Material You dinámico.
-- **Perfiles de Uso Automáticos**: Altavoz del móvil, auriculares con cable, auriculares Bluetooth (A2DP / LE Audio), altavoces externos y barras de sonido/5.1.
+- **Perfiles acústicos por salida física**: al conectar una salida externa, AuraLine pregunta su tipo; el altavoz integrado se reconoce como altavoz del teléfono sin preguntar. Las sugerencias por nombre/tipo son opcionales y editables.
+- **Puntos de partida, no mediciones**: cada tipo propone HPF/subgraves y protecciones iniciales ajustables; `UNKNOWN` usa HPF de 20 Hz y corte de subgraves de 50 Hz mientras la pregunta siga pendiente.
 - **Diagnóstico acústico**: Emisión de tonos y medición por micrófono para estimar la respuesta del altavoz; no demuestra que una app externa esté siendo procesada.
 - **Protección de Batería y Auto-arranque**: Configuración del servicio en primer plano y exención de optimización de batería en One UI / AOSP.
 
@@ -62,7 +63,7 @@ Para más detalles técnicos, consulta el [Informe Técnico de Transformación I
 :app          UI Jetpack Compose, actividades, servicio en primer plano, receivers
 :core:domain  Modelo de dominio (EqualizerState, EngineStatus, AppSettings) y contratos
 :core:audio   AuraLineEngine: motor de audio, propietario único de DynamicsProcessing y Visualizer
-:core:data    Persistencia (SharedPreferences + JSON), presets, perfiles, diagnóstico
+:core:data    Persistencia, perfiles por dispositivo, presets y diagnóstico
 :core:ui      Sistema de diseño (AuraTheme, faders, perillas neumórficas, barras de espectro, curvas)
 ```
 
@@ -75,7 +76,13 @@ Para más detalles técnicos, consulta el [Informe Técnico de Transformación I
 - **Captura opcional (`CaptureAudioService`)**:
   - Con consentimiento de `MediaProjection`, puede capturar usos permitidos y enviar PCM al motor nativo C++/Oboe. No procesa universalmente la mezcla del sistema.
 - **Rejilla EQ**:
-  - 25 faders visibles; hasta 64 intervalos internos en el Samsung `SM-G998U1` probado. En otros equipos el motor intenta densidades menores.
+  - 25 centros de fader visibles; Android intenta hasta 64 intervalos PreEQ y puede elegir una densidad menor si el fabricante no la admite.
+  - En los intervalos graves que agrupan varios centros se conserva la respuesta de mayor magnitud con su signo; los demás intervalos mantienen el muestreo geométrico. Esto reduce la pérdida de realces de 20–100 Hz, pero no sustituye una medición de salida física.
+- **Biquads nativos**:
+  - El camino C++ recibe las 25 ganancias gráficas por separado y procesa filtros HPF/LPF/shelves y bandas paramétricas de tono en una cascada fija de 16 biquads suavizados.
+  - Los valores acústicos por tipo son heurísticos y no están calibrados para un modelo concreto de auricular o altavoz. La clave usa la dirección si Android la ofrece; si no, usa nombre y tipo, por lo que dos unidades idénticas sin dirección pueden compartir perfil.
+- **Alcance de validación**:
+  - Las pruebas de curva verifican el bloque de 63 Hz y la conservación del muestreo por encima de 150 Hz. No prueban la respuesta acústica de un dispositivo ni garantizan que Android aplique efectos a todas las aplicaciones.
 - **Analizador de Espectro (`AuraLineSpectrum`)**:
   - `Visualizer` en tiempo real con normalización por trama contra el pico y caída balística suave (decay 0.82), emitiendo una barra por cada una de las 25 bandas del ecualizador.
 - **Servicio en Primer Plano (`AudioForegroundService`)**:

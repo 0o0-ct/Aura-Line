@@ -23,6 +23,7 @@ class AuraLineViewModel(private val repository: AudioRepository) : ViewModel() {
     val settings: StateFlow<AppSettings> = repository.settingsFlow
     val engine: StateFlow<EngineStatus> = repository.engineStatus
     val outputDevices = repository.outputDevices
+    val pendingDeviceKindPrompt = repository.pendingDeviceKindPrompt
     val nativeTelemetry = com.auraline.app.audio.NativeEngineBridge.telemetry
 
     init {
@@ -116,6 +117,9 @@ class AuraLineViewModel(private val repository: AudioRepository) : ViewModel() {
         repository.saveSettings(repository.getSettings().copy(autoCheck = enabled))
 
     fun setSelectedOutputDevice(deviceId: Int) = repository.setSelectedOutputDevice(deviceId)
+    fun setOutputDeviceKind(deviceKey: String, kind: com.auraline.core.domain.OutputDeviceKind) =
+        repository.setOutputDeviceKind(deviceKey, kind)
+    fun forgetOutputDeviceKind(deviceKey: String) = repository.forgetOutputDeviceKind(deviceKey)
 
     fun savePreset(name: String) {
         val clean = name.trim().ifEmpty { "Preajuste" }

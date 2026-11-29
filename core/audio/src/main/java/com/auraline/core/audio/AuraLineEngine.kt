@@ -24,9 +24,11 @@ import com.auraline.core.domain.EqualizerState
 import com.auraline.core.domain.FrequencyResponse
 import com.auraline.core.domain.OboeOutputStatus
 import com.auraline.core.domain.generateEqualizerBands
+import com.auraline.core.domain.isOutputLimiterEnabled
 import com.auraline.core.domain.resolveSelectedOutputDevice
 import com.auraline.core.domain.requiresBluetoothHeadroom
 import com.auraline.core.domain.sortedForDisplay
+import com.auraline.core.domain.stableOutputDeviceKey
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -244,7 +246,15 @@ object AuraLineEngine {
                     typeLabel = deviceTypeLabel(device.type),
                     route = routeOf(device),
                     isActiveRoute = activeId != null && device.id == activeId,
-                    isSelected = selectedOutputDeviceId != 0 && device.id == selectedOutputDeviceId
+                    isSelected = selectedOutputDeviceId != 0 && device.id == selectedOutputDeviceId,
+                    stableKey = stableOutputDeviceKey(
+                        device.address,
+                        device.productName?.toString()?.trim().takeUnless { it.isNullOrEmpty() }
+                            ?: deviceDisplayName(device),
+                        device.type
+                    ),
+                    deviceType = device.type,
+                    isBuiltInSpeaker = device.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
                 )
             }
             .sortedForDisplay()
@@ -851,7 +861,7 @@ object AuraLineEngine {
         }
 
         val isBluetooth = _status.value.route.requiresBluetoothHeadroom()
-        val headroom = headroomDb(state, peakBand, isBluetooth)
+        val headroom = headroomDb(state, peakBand, isBluetooth, sampleRateHz)
         val balance = if (state.bypass) 0f else state.stereo.balance / 100f
         val preamp = if (state.bypass) 0f else (state.preampDb - headroom).coerceIn(-60f, 36f)
         val leftGain = preamp + if (balance > 0f) -balance * 12f else 0f
@@ -880,7 +890,7 @@ object AuraLineEngine {
             val limiterCeiling = limiterCeilingDb(state, isBluetooth)
             dp.setLimiterAllChannelsTo(
                 DynamicsProcessing.Limiter(
-                    state.modules.limiter && !state.bypass,
+                    state.isOutputLimiterEnabled(),
                     true,
                     0,
                     1.0f,
@@ -900,15 +910,18 @@ object AuraLineEngine {
      * con una curva plana y era una de las causas de la pérdida de volumen al activar efectos.
      * Con una curva neutral devuelve exactamente 0 dB.
      */
-    internal fun headroomDb(state: EqualizerState, peakBoostDb: Float, isBluetooth: Boolean): Float {
-        return FrequencyResponse.headroomDb(state, peakBoostDb, isBluetooth)
-    }
+    internal fun headroomDb(
+        state: EqualizerState,
+        peakBoostDb: Float,
+        isBluetooth: Boolean,
+        sampleRateHz: Float = outputSampleRateHz()
+    ): Float = FrequencyResponse.headroomDb(state, peakBoostDb, isBluetooth, sampleRateHz)
 
     internal fun limiterCeilingDb(state: EqualizerState, isBluetooth: Boolean): Float =
         if (isBluetooth) {
-            minOf(-1.5f, state.compressor.limiterCeiling.coerceIn(-12f, 0f))
+            minOf(-1.5f, state.compressor.limiterCeiling.coerceIn(-12f, 0f), state.outputLimiterCeilingDb)
         } else {
-            state.compressor.limiterCeiling.coerceIn(-12f, -0.2f)
+            minOf(state.compressor.limiterCeiling.coerceIn(-12f, -0.2f), state.outputLimiterCeilingDb)
         }
 
     /**
@@ -1415,7 +1428,9 @@ object AuraLineEngine {
     private fun deviceTypeLabel(type: Int): String = when {
         type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "Altavoz del teléfono"
         type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || type == AudioDeviceInfo.TYPE_WIRED_HEADSET -> "Auriculares con cable"
-        type == AudioDeviceInfo.TYPE_USB_HEADSET || type == AudioDeviceInfo.TYPE_USB_DEVICE -> "Audio USB"
+        type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+            type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+            type == AudioDeviceInfo.TYPE_USB_ACCESSORY -> "Audio USB"
         type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "Bluetooth A2DP"
         type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "Bluetooth SCO"
         type == 26 -> "Bluetooth LE"
@@ -1428,7 +1443,9 @@ object AuraLineEngine {
 
 
     private fun routeOf(device: AudioDeviceInfo): AudioRoute = when {
-        device.type == AudioDeviceInfo.TYPE_USB_HEADSET || device.type == AudioDeviceInfo.TYPE_USB_DEVICE -> AudioRoute.USB
+        device.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+            device.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+            device.type == AudioDeviceInfo.TYPE_USB_ACCESSORY -> AudioRoute.USB
         isBluetoothType(device.type) -> AudioRoute.BLUETOOTH
         device.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || device.type == AudioDeviceInfo.TYPE_WIRED_HEADSET -> AudioRoute.WIRED_HEADSET
         device.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> AudioRoute.SPEAKER

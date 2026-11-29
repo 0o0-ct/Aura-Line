@@ -98,6 +98,72 @@ public:
     }
 };
 
+enum AuxBiquadType {
+    AUX_HIGHPASS = 0,
+    AUX_LOWPASS = 1,
+    AUX_LOW_SHELF = 2,
+    AUX_HIGH_SHELF = 3,
+    AUX_PEAKING = 4,
+    AUX_NOTCH = 5
+};
+
+static BiquadParams makeAuxBiquad(int type, double frequency, double gainDb, double q, double sampleRate) {
+    const BiquadParams identity{1.0, 0.0, 0.0, 0.0, 0.0};
+    if (sampleRate <= 0.0) sampleRate = 48000.0;
+    if (type < AUX_HIGHPASS || type > AUX_NOTCH) return identity;
+
+    const double safeFrequency = std::clamp(frequency, 10.0, sampleRate * 0.49);
+    const double safeQ = std::clamp(q, 0.1, 10.0);
+    const double w0 = 2.0 * M_PI * safeFrequency / sampleRate;
+    const double cosW0 = std::cos(w0);
+    const double sinW0 = std::sin(w0);
+    const double alpha = sinW0 / (2.0 * safeQ);
+
+    if (type == AUX_HIGHPASS || type == AUX_LOWPASS) {
+        const double b0 = type == AUX_HIGHPASS ? (1.0 + cosW0) / 2.0 : (1.0 - cosW0) / 2.0;
+        const double b1 = type == AUX_HIGHPASS ? -(1.0 + cosW0) : 1.0 - cosW0;
+        const double b2 = b0;
+        const double a0 = 1.0 + alpha;
+        const double a1 = -2.0 * cosW0;
+        const double a2 = 1.0 - alpha;
+        return {b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0};
+    }
+
+    if (type == AUX_PEAKING || type == AUX_NOTCH) {
+        const double A = std::pow(10.0, (type == AUX_NOTCH ? -std::abs(gainDb) : gainDb) / 40.0);
+        const double b0 = 1.0 + alpha * A;
+        const double b1 = -2.0 * cosW0;
+        const double b2 = 1.0 - alpha * A;
+        const double a0 = 1.0 + alpha / A;
+        const double a1 = -2.0 * cosW0;
+        const double a2 = 1.0 - alpha / A;
+        return {b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0};
+    }
+
+    const double A = std::pow(10.0, gainDb / 40.0);
+    const double slope = std::clamp(1.0 / (2.0 * safeQ * safeQ), 0.1, 2.0);
+    const double shelfAlpha = sinW0 / 2.0 * std::sqrt(
+        std::max(0.0, (A + 1.0 / A) * (1.0 / slope - 1.0) + 2.0));
+    const double beta = 2.0 * std::sqrt(A) * shelfAlpha;
+    double b0, b1, b2, a0, a1, a2;
+    if (type == AUX_LOW_SHELF) {
+        b0 = A * ((A + 1.0) - (A - 1.0) * cosW0 + beta);
+        b1 = 2.0 * A * ((A - 1.0) - (A + 1.0) * cosW0);
+        b2 = A * ((A + 1.0) - (A - 1.0) * cosW0 - beta);
+        a0 = (A + 1.0) + (A - 1.0) * cosW0 + beta;
+        a1 = -2.0 * ((A - 1.0) + (A + 1.0) * cosW0);
+        a2 = (A + 1.0) + (A - 1.0) * cosW0 - beta;
+    } else {
+        b0 = A * ((A + 1.0) + (A - 1.0) * cosW0 + beta);
+        b1 = -2.0 * A * ((A - 1.0) + (A + 1.0) * cosW0);
+        b2 = A * ((A + 1.0) + (A - 1.0) * cosW0 - beta);
+        a0 = (A + 1.0) - (A - 1.0) * cosW0 + beta;
+        a1 = 2.0 * ((A - 1.0) - (A + 1.0) * cosW0);
+        a2 = (A + 1.0) - (A - 1.0) * cosW0 - beta;
+    }
+    return {b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0};
+}
+
 // 4th-Order Linkwitz-Riley Crossover (LR4, 24 dB/oct) using two cascaded 2nd-order Butterworth filters
 class LinkwitzRiley4Crossover {
 private:
@@ -681,6 +747,9 @@ public:
     static const int NUM_BANDS = 25;
     SmoothedBiquad eqBands[NUM_BANDS];
 
+    static const int NUM_AUX_BIQUADS = 16;
+    SmoothedBiquad auxiliaryBiquads[NUM_AUX_BIQUADS];
+
     // Modules
     SignalGenerator generator;
     LookaheadTruePeakLimiter limiter;
@@ -709,8 +778,8 @@ public:
         enhancer.init(fs);
         dynamics.init(fs);
 
-        // Subsonic 25 Hz Butterworth 2nd order HPF
-        double w0 = 2.0 * M_PI * 25.0 / fs;
+        // DC blocker below the audible EQ range; selectable HPF lives in the auxiliary bank.
+        double w0 = 2.0 * M_PI * 5.0 / fs;
         double cosw = std::cos(w0);
         double alpha = std::sin(w0) / (2.0 * 0.7071);
         double b0 = (1.0 + cosw) / 2.0;
@@ -780,6 +849,10 @@ public:
                 // 25-Band EQ Cascade
                 for (int b = 0; b < NUM_BANDS; ++b) {
                     eqBands[b].processStereoSample(curL, curR);
+                }
+
+                for (int b = 0; b < NUM_AUX_BIQUADS; ++b) {
+                    auxiliaryBiquads[b].processStereoSample(curL, curR);
                 }
 
                 // Low Instrument Acoustic Enhancer
@@ -1041,6 +1114,26 @@ Java_com_auraline_app_audio_NativeEngine_setEqBand(
 
     BiquadParams params{b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0};
     g_audioCallback.eqBands[bandIndex].setTarget(params);
+}
+
+JNIEXPORT void JNICALL
+Java_com_auraline_app_audio_NativeEngine_setAuxBiquad(
+        JNIEnv* /* env */,
+        jobject /* this */,
+        jint filterIndex,
+        jint type,
+        jfloat frequency,
+        jfloat gainDb,
+        jfloat q,
+        jboolean enabled) {
+    if (filterIndex < 0 || filterIndex >= AudioCallback::NUM_AUX_BIQUADS) return;
+
+    BiquadParams params{1.0, 0.0, 0.0, 0.0, 0.0};
+    if (enabled == JNI_TRUE) {
+        double fs = g_audioCallback.sampleRate.load(std::memory_order_relaxed);
+        params = makeAuxBiquad(type, frequency, gainDb, q, fs);
+    }
+    g_audioCallback.auxiliaryBiquads[filterIndex].setTarget(params);
 }
 
 JNIEXPORT void JNICALL

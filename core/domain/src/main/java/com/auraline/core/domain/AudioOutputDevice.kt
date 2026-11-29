@@ -12,7 +12,11 @@ data class AudioOutputDevice(
     val typeLabel: String,
     val route: AudioRoute,
     val isActiveRoute: Boolean = false,
-    val isSelected: Boolean = false
+    val isSelected: Boolean = false,
+    val stableKey: String = "",
+    val deviceType: Int = 0,
+    val kind: OutputDeviceKind = OutputDeviceKind.UNKNOWN,
+    val isBuiltInSpeaker: Boolean = false
 ) {
     val displayName: String
         get() = name.ifBlank { typeLabel }

@@ -76,6 +76,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.auraline.app.audio.AudioForegroundService
 import com.auraline.app.domain.AuraLineViewModel
+import com.auraline.core.domain.OutputDeviceKind
 import com.auraline.core.ui.components.AuraStatusPill
 import com.auraline.core.ui.components.AuraSwitch
 import com.auraline.core.ui.components.LocalHapticsEnabled
@@ -120,6 +121,8 @@ fun AuraLineApp(viewModel: AuraLineViewModel) {
     val accent = if (state.motorEnabled) colors.accent else colors.textSecondary
     val settings by viewModel.settings.collectAsState()
     val engine by viewModel.engine.collectAsState()
+    val outputDevices by viewModel.outputDevices.collectAsState()
+    val pendingDeviceKindPrompt by viewModel.pendingDeviceKindPrompt.collectAsState()
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
     DisposableEffect(Unit) {
@@ -134,6 +137,7 @@ fun AuraLineApp(viewModel: AuraLineViewModel) {
     var autoChecked by rememberSaveable { mutableStateOf(false) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
+    var editingOutputDeviceKey by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(state.motorEnabled) {
         if (state.motorEnabled) {
@@ -257,7 +261,8 @@ fun AuraLineApp(viewModel: AuraLineViewModel) {
                             } else if (showSettings) {
                                 SettingsScreen(
                                     viewModel = viewModel,
-                                    onOpenDiagnostics = { showDiagnostics = true }
+                                    onOpenDiagnostics = { showDiagnostics = true },
+                                    onConfigureOutputDevice = { device -> editingOutputDeviceKey = device.stableKey }
                                 )
                             } else {
                                 when (tab) {
@@ -312,6 +317,37 @@ fun AuraLineApp(viewModel: AuraLineViewModel) {
                         .onGloballyPositioned { coords ->
                             with(density) { dockHeight = coords.size.height.toDp() }
                         }
+                )
+            }
+
+            val editingDevice = editingOutputDeviceKey?.let { key ->
+                outputDevices.firstOrNull { it.stableKey == key }
+            }
+            val pendingDevice = pendingDeviceKindPrompt?.let { prompt ->
+                outputDevices.firstOrNull { it.stableKey == prompt.deviceKey }
+            }
+            val sheetDevice = editingDevice ?: pendingDevice
+            if (sheetDevice != null) {
+                val isOnboardingPrompt = editingDevice == null
+                OutputDeviceKindSheet(
+                    deviceName = sheetDevice.displayName,
+                    selectedKind = sheetDevice.kind,
+                    suggestedKind = if (isOnboardingPrompt) pendingDeviceKindPrompt?.suggestedKind else null,
+                    allowForget = !isOnboardingPrompt,
+                    onSelect = { kind ->
+                        viewModel.setOutputDeviceKind(sheetDevice.stableKey, kind)
+                        editingOutputDeviceKey = null
+                    },
+                    onForget = {
+                        viewModel.forgetOutputDeviceKind(sheetDevice.stableKey)
+                        editingOutputDeviceKey = null
+                    },
+                    onDismiss = {
+                        if (isOnboardingPrompt) {
+                            viewModel.setOutputDeviceKind(sheetDevice.stableKey, OutputDeviceKind.UNKNOWN)
+                        }
+                        editingOutputDeviceKey = null
+                    }
                 )
             }
         }
