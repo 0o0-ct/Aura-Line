@@ -11,6 +11,7 @@ import com.auraline.core.domain.ModuleState
 import com.auraline.core.domain.EngineStatus
 import com.auraline.core.domain.EqualizerState
 import com.auraline.core.domain.ReverbParams
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,7 +26,7 @@ class AuraLineViewModel(private val repository: AudioRepository) : ViewModel() {
     val nativeTelemetry = com.auraline.app.audio.NativeEngineBridge.telemetry
 
     init {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.Default) {
             state.collect { eqState ->
                 com.auraline.app.audio.NativeEngineBridge.syncState(eqState)
             }

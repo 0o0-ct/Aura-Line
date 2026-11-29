@@ -97,7 +97,7 @@ object AuraLineSpectrum {
                         }
                     }
                 },
-                Visualizer.getMaxCaptureRate(),
+                minOf(Visualizer.getMaxCaptureRate(), 10_000),
                 false,
                 true
             )

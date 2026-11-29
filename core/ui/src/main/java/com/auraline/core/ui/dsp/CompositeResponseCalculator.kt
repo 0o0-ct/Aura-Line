@@ -48,12 +48,19 @@ object CompositeResponseCalculator {
         val minLog = log10(minHz)
         val maxLog = log10(maxHz)
         val step = (maxLog - minLog) / (numPoints - 1)
+        val effectiveSampleRate = if (sampleRateHz > 1_000f) sampleRateHz.toInt() else 48_000
+        val snapshot = FrequencyResponse.snapshot(
+            state = state,
+            bands = state.bands,
+            sampleRateHz = effectiveSampleRate,
+            isBluetooth = isBluetooth,
+            responseModel = responseModel
+        )
 
         return List(numPoints) { i ->
             val logFreq = minLog + i * step
             val freq = 10.0.pow(logFreq.toDouble()).toFloat()
-            val db = calculateResponseDb(state, freq, sampleRateHz, isBluetooth, responseModel)
-            freq to db
+            freq to snapshot.gainAt(freq)
         }
     }
 }

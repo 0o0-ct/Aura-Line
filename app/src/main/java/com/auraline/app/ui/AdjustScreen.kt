@@ -58,6 +58,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
@@ -75,7 +76,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
@@ -426,6 +429,21 @@ private fun InteractiveResponseGraph(
     val logMin = log10(20f)
     val logMax = log10(20000f)
     val gainRange = state.gainRangeDb.coerceAtLeast(6f)
+    val responsePoints by produceState(
+        initialValue = emptyList<Pair<Float, Float>>(),
+        state,
+        sampleRateHz,
+        isBluetooth
+    ) {
+        value = withContext(Dispatchers.Default) {
+            CompositeResponseCalculator.calculateCurvePoints(
+                state = state,
+                numPoints = 140,
+                sampleRateHz = sampleRateHz,
+                isBluetooth = isBluetooth
+            )
+        }
+    }
 
     var canvasSize by remember { mutableStateOf(Size.Zero) }
     var draggingBandId by remember { mutableStateOf<Int?>(null) }
@@ -575,17 +593,11 @@ private fun InteractiveResponseGraph(
 
             // Capa 3: Curva de bandas gráficas y filtros (sin preamp manual ni controles rápidos de tono)
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val points = CompositeResponseCalculator.calculateCurvePoints(
-                    state = state,
-                    numPoints = 140,
-                    sampleRateHz = sampleRateHz,
-                    isBluetooth = isBluetooth
-                )
-                if (points.isNotEmpty()) {
+                if (responsePoints.isNotEmpty()) {
                     val path = Path()
                     val fillPath = Path()
 
-                    points.forEachIndexed { i, (freq, gainDb) ->
+                    responsePoints.forEachIndexed { i, (freq, gainDb) ->
                         val normX = (log10(freq) - logMin) / (logMax - logMin)
                         val x = normX * size.width
                         val normY = ((gainDb - (-gainRange)) / (gainRange * 2f)).coerceIn(0f, 1f)

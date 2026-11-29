@@ -46,4 +46,20 @@ class CompositeResponseTest {
         val dbAtPeak = CompositeResponseCalculator.calculateResponseDb(state, 1000f)
         assertEquals("En bypass la respuesta debe ser exactamente 0 dB", 0f, dbAtPeak, 0.001f)
     }
+
+    @Test
+    fun sampledCurveMatchesDirectResponseCalculation() {
+        val band1k = EqBand(id = 10, frequencyHz = 1000f, gainDb = 6f, q = 3.46f, enabled = true)
+        val state = EqualizerState(bands = listOf(band1k), autoPreamp = false)
+        val points = CompositeResponseCalculator.calculateCurvePoints(state, numPoints = 17)
+
+        assertEquals(17, points.size)
+        points.forEach { (frequencyHz, gainDb) ->
+            assertEquals(
+                CompositeResponseCalculator.calculateResponseDb(state, frequencyHz),
+                gainDb,
+                0.001f
+            )
+        }
+    }
 }
