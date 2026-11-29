@@ -26,6 +26,7 @@ import com.auraline.core.domain.UsageProfiles
 import com.auraline.core.domain.ReverbParams
 import com.auraline.core.domain.ReverbPresets
 import com.auraline.core.domain.StereoControls
+import com.auraline.core.domain.SUB_BOOST_MAX_DB
 import com.auraline.core.domain.ToneControls
 import com.auraline.core.domain.VolumeControls
 import com.auraline.core.domain.bandCenterHz
@@ -599,8 +600,7 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
     override fun setSubBass(db: Float) {
         val current = _state.value
         val tone = current.tone
-        val margin = current.gainRangeDb.coerceIn(12f, 36f)
-        val clamped = clampToneDb(db, margin)
+        val clamped = clampToneDb(db, SUB_BOOST_MAX_DB)
         saveState(current.copy(tone = syncQuickToneBands(tone.copy(subDb = clamped))))
     }
 
@@ -688,7 +688,7 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
         var trebleDb = tone.trebleDb
         when (bandId) {
             "sub" -> {
-                subDb = gainDb.coerceIn(-margin, margin)
+                subDb = gainDb.coerceIn(-SUB_BOOST_MAX_DB, SUB_BOOST_MAX_DB)
                 subCutoffHz = frequencyHz.coerceIn(20f, 100f)
             }
             "bass" -> bassDb = gainDb.coerceIn(-margin, margin)
@@ -847,7 +847,7 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
                 bassFrequencyHz = profile.bassFrequencyHz,
                 trebleFrequencyHz = profile.trebleFrequencyHz,
                 bassDb = profile.defaultBassDb.coerceIn(-profile.toneBoostMarginDb, profile.toneBoostMarginDb),
-                subDb = profile.defaultSubDb.coerceIn(-profile.toneBoostMarginDb, profile.toneBoostMarginDb),
+                subDb = profile.defaultSubDb.coerceIn(-SUB_BOOST_MAX_DB, SUB_BOOST_MAX_DB),
                 midDb = profile.defaultMidDb,
                 trebleDb = profile.defaultTrebleDb
             )

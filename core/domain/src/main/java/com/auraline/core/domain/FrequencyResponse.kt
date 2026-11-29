@@ -31,6 +31,9 @@ object FrequencyResponse {
     private const val MAX_BAND_GAIN_DB = 48f
     private const val BLUETOOTH_SAFE_BOOST_DB = 14f
 
+    /** Un bin FFT a 48 kHz con bloque de 1024 mide ~47 Hz; bandas más finas se descartan. */
+    private const val MIN_DSP_BAND_WIDTH_HZ = 48f
+
     /**
      * Ids que los controles rápidos de "Ajustar" gobiernan directamente.
      * Sus valores `subDb/bassDb/midDb/trebleDb` son la fuente de verdad: las bandas
@@ -268,7 +271,7 @@ object FrequencyResponse {
                     frequencyHz = frequency,
                     centerHz = band.frequencyHz,
                     gainDb = band.gainDb,
-                    q = band.q,
+                    q = eqBandQForFrequency(band.frequencyHz),
                     sampleRateHz = fs
                 ).toDouble()
             }
@@ -285,7 +288,13 @@ object FrequencyResponse {
         val gainDb: Float
     )
 
-    /** Rejilla densa para PreEq: cada banda muestrea la curva en el centro de su intervalo. */
+    /**
+     * Rejilla para PreEq: cada banda muestrea la curva en el centro de su intervalo.
+     *
+     * Android reparte el PreEq en bins FFT de ~47 Hz y descarta las bandas más finas.
+     * Por eso los primeros intervalos se ensanchan hasta al menos un bin; el resto
+     * conserva el espaciado logarítmico. Sin esto, realzar 20/27/36 Hz no se oía.
+     */
     fun androidPreEqGrid(
         state: EqualizerState,
         bandCount: Int,
@@ -294,22 +303,32 @@ object FrequencyResponse {
         val count = bandCount.coerceAtLeast(1)
         val fs = if (sampleRateHz > 1_000f) sampleRateHz else 48_000f
         val maxHz = minOf(MAX_HZ, fs * 0.49f)
-        val ratio = Math.pow((maxHz / MIN_HZ).toDouble(), 1.0 / count)
-        var lowerHz = MIN_HZ
 
+        var lowerHz = MIN_HZ
+        var widened = 0
+        while (widened < count - 1) {
+            val remaining = count - widened
+            val candidate = Math.pow((maxHz / lowerHz).toDouble(), 1.0 / remaining)
+            if (lowerHz.toDouble() * (candidate - 1.0) >= MIN_DSP_BAND_WIDTH_HZ) break
+            lowerHz = (lowerHz + MIN_DSP_BAND_WIDTH_HZ).coerceAtMost(maxHz * 0.5f)
+            widened++
+        }
+        val ratio = Math.pow((maxHz / lowerHz).toDouble(), 1.0 / (count - widened)).toFloat()
+
+        var cursorHz = MIN_HZ
         return List(count) { index ->
-            val cutoffHz = if (index == count - 1) {
-                maxHz
-            } else {
-                (MIN_HZ * Math.pow(ratio, (index + 1).toDouble())).toFloat()
+            val cutoffHz = when {
+                index == count - 1 -> maxHz
+                index < widened -> (cursorHz + MIN_DSP_BAND_WIDTH_HZ).coerceAtMost(maxHz)
+                else -> (cursorHz * ratio).coerceAtMost(maxHz)
             }
-            val centerHz = sqrt(lowerHz * cutoffHz)
+            val centerHz = sqrt(cursorHz * cutoffHz)
             val band = DynamicsProcessingBand(
                 cutoffFrequencyHz = cutoffHz,
                 centerFrequencyHz = centerHz,
                 gainDb = curveGainDb(state, centerHz, fs)
             )
-            lowerHz = cutoffHz
+            cursorHz = cutoffHz
             band
         }
     }

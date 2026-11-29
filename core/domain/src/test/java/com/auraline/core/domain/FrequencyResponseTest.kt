@@ -124,9 +124,13 @@ class FrequencyResponseTest {
             val grid = FrequencyResponse.androidPreEqGrid(state, 64, 48_000f)
             val sampledBand = grid.minByOrNull { kotlin.math.abs(it.centerFrequencyHz - centerHz) }
                 ?: error("La rejilla Android está vacía")
-            val expected = FrequencyResponse.curveGainDb(state, centerHz, 48_000f)
+            val expected = FrequencyResponse.curveGainDb(
+                state,
+                sampledBand.centerFrequencyHz,
+                48_000f
+            )
 
-            assertEquals(expected, sampledBand.gainDb, 0.5f)
+            assertEquals(expected, sampledBand.gainDb, 0.001f)
             assertEquals(20_000f, grid.last().cutoffFrequencyHz, 0.01f)
         }
     }
@@ -390,7 +394,7 @@ class FrequencyResponseTest {
                 .gainAt(frequencyHz)
 
         val tone = neutral.tone
-        assertTrue(gainAt(tone.copy(subDb = 12f), 40f) > 4f)
+        assertTrue(gainAt(tone.copy(subDb = 12f), 30f) > 4f)
         assertTrue(gainAt(tone.copy(bassDb = 12f), 100f) > 4f)
         assertTrue(gainAt(tone.copy(midDb = 12f), 1_000f) > 4f)
         assertTrue(gainAt(tone.copy(trebleDb = 12f), 12_000f) > 4f)
@@ -411,6 +415,50 @@ class FrequencyResponseTest {
         val gain = FrequencyResponse.snapshot(neutral.copy(tone = tone), bands, 48_000, false)
             .gainAt(100f)
         assertTrue(gain > 4f)
+    }
+
+    @Test
+    fun deepGraphicBandsAreAudibleWithAdaptiveQ() {
+        val boosted = bands.mapIndexed { index, band ->
+            if (index == 0 || index == 1) band.copy(gainDb = 12f) else band
+        }
+        val state = EqualizerState(
+            bands = boosted,
+            filters = EqFilters(hpfEnabled = false),
+            tone = ToneControls(bands = emptyList())
+        )
+        val snapshot = FrequencyResponse.snapshot(state, boosted, 48_000, false)
+
+        assertTrue(snapshot.gainAt(40f) > 3f)
+        assertTrue(snapshot.gainAt(60f) > 3f)
+    }
+
+    @Test
+    fun androidPreEqGridKeepsLowBandsWiderThanOneFftBin() {
+        val grid = FrequencyResponse.androidPreEqGrid(EqualizerState(), 25, 48_000f)
+        var previousCutoff = FrequencyResponse.MIN_HZ
+        for (index in 0 until 5) {
+            assertTrue(grid[index].cutoffFrequencyHz - previousCutoff >= 47f)
+            previousCutoff = grid[index].cutoffFrequencyHz
+        }
+        assertTrue(grid.last().cutoffFrequencyHz >= 19_000f)
+    }
+
+    @Test
+    fun subBoostIsDeeperThanBassBoost() {
+        val base = EqualizerState(
+            bands = bands,
+            filters = EqFilters(hpfEnabled = false),
+            tone = ToneControls(subDb = 0f, bassDb = 0f, midDb = 0f, trebleDb = 0f)
+        )
+        fun snapshot(tone: ToneControls) =
+            FrequencyResponse.snapshot(base.copy(tone = tone), bands, 48_000, false)
+
+        val sub = snapshot(base.tone.copy(subDb = 12f))
+        val bass = snapshot(base.tone.copy(bassDb = 12f))
+
+        assertTrue(sub.gainAt(30f) > bass.gainAt(30f) + 2f)
+        assertTrue(bass.gainAt(100f) > sub.gainAt(100f) + 2f)
     }
 
     @Test

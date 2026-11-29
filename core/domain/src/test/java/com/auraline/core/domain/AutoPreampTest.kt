@@ -7,7 +7,9 @@ class AutoPreampTest {
 
     @Test
     fun testAutoPreampZeroHeadroomUnderThreshold() {
-        val bands = generateEqualizerBands(25).map { it.copy(gainDb = 3f) }
+        val bands = generateEqualizerBands(25).mapIndexed { index, band ->
+            if (index == 0) band.copy(gainDb = 3f) else band
+        }
         val state = EqualizerState(autoPreamp = true, bands = bands)
 
         val headroom = AutoPreamp.calculateHeadroomDb(state)

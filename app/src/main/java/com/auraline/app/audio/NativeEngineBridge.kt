@@ -12,6 +12,7 @@ import com.auraline.core.domain.EqualizerState
 import com.auraline.core.domain.FrequencyResponse
 import com.auraline.core.domain.OboeOutputStatus
 import com.auraline.core.domain.bandCenterHz
+import com.auraline.core.domain.eqBandQForFrequency
 import com.auraline.core.domain.generateEqualizerBands
 import com.auraline.core.domain.requiresBluetoothHeadroom
 import kotlinx.coroutines.CoroutineScope
@@ -156,7 +157,12 @@ object NativeEngineBridge {
             for (i in nativeGrid.indices) {
                 val band = bands.getOrNull(i) ?: nativeGrid[i]
                 val center = if (i < numBands) bandCenterHz(bands, i) else band.frequencyHz
-                NativeEngine.setEqBand(i, center, nativeGains.getOrNull(i) ?: 0f, band.q)
+                NativeEngine.setEqBand(
+                    i,
+                    center,
+                    nativeGains.getOrNull(i) ?: 0f,
+                    eqBandQForFrequency(center)
+                )
             }
 
             // Auxiliary EQ Filters: HPF / LPF / shelves, gobernados por el módulo de EQ y el bypass.

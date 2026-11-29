@@ -35,7 +35,7 @@ class DspMathTest {
     }
 
     @Test
-    fun testEqualizerBandGridIsUniformlyLogarithmicWithUnifiedQ() {
+    fun testEqualizerBandGridIsUniformlyLogarithmicWithAdaptiveQ() {
         val bands = generateEqualizerBands(25)
         assertEquals(25, bands.size)
 
@@ -54,7 +54,12 @@ class DspMathTest {
                     ratio in 1.25..1.45
                 )
             }
-            assertEquals("La banda $i debe usar el Q unificado ($EQ_BAND_Q)", EQ_BAND_Q, bands[i].q, 0.001f)
+            assertEquals(
+                "La banda $i debe usar el Q adaptativo a su frecuencia",
+                eqBandQForFrequency(freq),
+                bands[i].q,
+                0.001f
+            )
             previous = freq
         }
 

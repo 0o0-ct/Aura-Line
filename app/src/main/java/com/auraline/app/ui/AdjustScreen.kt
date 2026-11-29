@@ -89,6 +89,7 @@ import com.auraline.app.domain.AuraLineViewModel
 import com.auraline.core.audio.AuraLineSpectrum
 import com.auraline.core.domain.EqBand
 import com.auraline.core.domain.EqualizerState
+import com.auraline.core.domain.SUB_BOOST_MAX_DB
 import com.auraline.core.domain.requiresBluetoothHeadroom
 import com.auraline.core.ui.components.AuraABButton
 import com.auraline.core.ui.components.AuraBandFader
@@ -1301,7 +1302,7 @@ private fun ToneSectionCard(
                     ToneSliderRow(
                         label = "Sub-bajo",
                         value = state.tone.subDb,
-                        valueRange = -boostMax..boostMax,
+                        valueRange = -SUB_BOOST_MAX_DB..SUB_BOOST_MAX_DB,
                         onValueChange = { onSetSubBass(it) }
                     )
                     ToneSliderRow(

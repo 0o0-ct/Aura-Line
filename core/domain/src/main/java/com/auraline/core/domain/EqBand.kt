@@ -25,6 +25,22 @@ enum class AcousticRegion(
  */
 const val EQ_BAND_Q: Float = 3.46f
 
+/** Q ancho para la zona grave: un pico de 6 Hz en 20 Hz es inaudible con música real. */
+const val LOW_EQ_BAND_Q: Float = 1.4f
+
+/** Margen propio del sub-bajo, independiente del rango del ecualizador gráfico. */
+const val SUB_BOOST_MAX_DB: Float = 24f
+
+/**
+ * Q adaptativo por frecuencia. Las bandas profundas y graves son anchas y musicales;
+ * a partir de 500 Hz se mantiene el Q quirúrgico de la rejilla original.
+ */
+fun eqBandQForFrequency(frequencyHz: Float): Float = when {
+    frequencyHz <= 120f -> LOW_EQ_BAND_Q
+    frequencyHz >= 500f -> EQ_BAND_Q
+    else -> LOW_EQ_BAND_Q + (EQ_BAND_Q - LOW_EQ_BAND_Q) * ((frequencyHz - 120f) / 380f)
+}
+
 /** Rejilla canónica de 25 centros de banda: logarítmica uniforme entre 20 Hz y 20 kHz. */
 val EQUALIZER_BAND_CENTERS_HZ: List<Float> = listOf(
     20f, 27f, 36f, 47f, 63f, 84f, 112f, 150f, 200f, 267f, 356f, 474f, 632f, 843f, 1125f, 1500f, 2000f, 2667f, 3557f, 4743f, 6325f, 8434f, 11247f, 14998f, 20000f
@@ -160,9 +176,11 @@ data class ToneParametricBand(
 )
 
 fun defaultToneParametricBands(): List<ToneParametricBand> = listOf(
+    // Sub: estantería profunda hasta 30 Hz. Graves: campana de cuerpo en 100 Hz.
+    // Así Sub no suena igual que Graves (la estantería de Graves llegaba hasta DC).
     ToneParametricBand("sub", "Subgraves", 30f, 0f, 0.707f, "LOW_SHELF", true, 0xFF9C27B0L),
     ToneParametricBand("deep_bass", "Grave profundo", 50f, 0f, 1.0f, "PEAKING", true, 0xFF3F51B5L),
-    ToneParametricBand("bass", "Graves", 100f, 0f, 0.707f, "LOW_SHELF", true, 0xFF2196F3L),
+    ToneParametricBand("bass", "Graves", 100f, 0f, 1.0f, "PEAKING", true, 0xFF2196F3L),
     ToneParametricBand("low_mid", "Medios graves", 250f, 0f, 1.0f, "PEAKING", true, 0xFF00BCD4L),
     ToneParametricBand("mid", "Medios", 1000f, 0f, 1.0f, "PEAKING", true, 0xFF4CAF50L),
     ToneParametricBand("upper_mid", "Medios altos", 2500f, 0f, 1.0f, "PEAKING", true, 0xFFFFC107L),
@@ -187,7 +205,7 @@ data class ToneControls(
      * Corte del paso bajo del sub-bajo (Hz). El refuerzo de sub no se limita ya a la primera
      * banda del ecualizador: se aplica como shelf propio hasta esta frecuencia, ajustable.
      */
-    val subCutoffHz: Float = 60f,
+    val subCutoffHz: Float = 30f,
     /** Intensidad del Bass Enhancement (0-1). */
     val bassEnhancementAmount: Float = 0.5f,
     /** Frecuencia de corte para Bass Enhancement (Hz). */
@@ -394,7 +412,7 @@ fun generateEqualizerBands(count: Int, gainRangeDb: Float = 12f): List<EqBand> {
             id = index,
             frequencyHz = frequencyHz.coerceIn(20f, 20000f),
             gainDb = 0f,
-            q = EQ_BAND_Q,
+            q = eqBandQForFrequency(frequencyHz),
             enabled = true
         )
     }
