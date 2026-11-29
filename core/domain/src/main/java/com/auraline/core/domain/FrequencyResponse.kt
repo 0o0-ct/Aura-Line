@@ -235,7 +235,7 @@ object FrequencyResponse {
     fun subBoostDb(state: EqualizerState, frequencyHz: Float): Float =
         shelfMagnitudeDb(
             frequencyHz,
-            state.processingTone().subCutoffHz,
+            state.tone.subCutoffHz,
             state.tone.subDb,
             0.707f,
             48_000f,
@@ -250,8 +250,8 @@ object FrequencyResponse {
         eqActive: Boolean
     ): Float {
         if (state.bypass) return 0f
-        val tone = parametricToneGainDb(state.processingTone(), centerHz)
-        val filters = if (eqActive) auxiliaryFilterGainDb(state.processingFilters(), centerHz) else 0f
+        val tone = parametricToneGainDb(state.tone, centerHz)
+        val filters = if (eqActive) auxiliaryFilterGainDb(state.filters, centerHz) else 0f
         val base = if (eqActive) bandGainDb else 0f
         return (base + filters + tone).coerceIn(-MAX_BAND_GAIN_DB, MAX_BAND_GAIN_DB)
     }
@@ -275,10 +275,10 @@ object FrequencyResponse {
                     sampleRateHz = fs
                 ).toDouble()
             }
-            gain += auxiliaryFilterGainDb(state.processingFilters(), frequency, fs).toDouble()
+            gain += auxiliaryFilterGainDb(state.filters, frequency, fs).toDouble()
         }
 
-        gain += parametricToneGainDb(state.processingTone(), frequency, fs).toDouble()
+        gain += parametricToneGainDb(state.tone, frequency, fs).toDouble()
         return gain.toFloat().coerceIn(-MAX_BAND_GAIN_DB, MAX_BAND_GAIN_DB)
     }
 
@@ -505,9 +505,9 @@ object FrequencyResponse {
                         )
                     }
                 }
-                gain += auxiliaryFilterGainDb(state.processingFilters(), frequencyHz, fs)
+                gain += auxiliaryFilterGainDb(state.filters, frequencyHz, fs)
             }
-            gain += parametricToneGainDb(state.processingTone(), frequencyHz, fs)
+            gain += parametricToneGainDb(state.tone, frequencyHz, fs)
             return gain
         }
 

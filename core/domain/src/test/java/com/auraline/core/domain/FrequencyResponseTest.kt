@@ -598,4 +598,28 @@ class FrequencyResponseTest {
             assertEquals(hz, FrequencyResponse.frequencyAt(FrequencyResponse.fractionFor(hz)), 0.01f)
         }
     }
+
+    @Test
+    fun unknownOutputDoesNotForceHighPassOverDisabledUserSetting() {
+        val state = EqualizerState(
+            bands = bands,
+            filters = EqFilters(hpfEnabled = false),
+            tone = ToneControls(bands = emptyList())
+        )
+
+        assertEquals(0f, FrequencyResponse.curveGainDb(state, 20f, 48_000f), 0.01f)
+    }
+
+    @Test
+    fun userSubCutoffIsUsedByCurveAndPreEq() {
+        val state = EqualizerState(
+            bands = bands,
+            filters = EqFilters(hpfEnabled = false),
+            tone = ToneControls(subDb = 6f, subCutoffHz = 80f)
+        )
+        val expected = FrequencyResponse.parametricToneGainDb(state.tone, 80f)
+
+        assertEquals(expected, FrequencyResponse.curveGainDb(state, 80f, 48_000f), 0.05f)
+        assertEquals(expected, FrequencyResponse.preEqBandGainDb(state, 0f, 80f, eqActive = true), 0.05f)
+    }
 }

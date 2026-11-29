@@ -18,6 +18,18 @@ PCM al motor nativo después del consentimiento del usuario. No es una inserció
 mezcla del sistema. Sin PCM capturado o generador activo, el callback nativo emite silencio.
 El puente nativo y el motor de sesiones no son una selección automática de backend equivalente.
 
+La salida usada para el perfil se resuelve sin abrir streams ni solicitar permisos: Oboe tiene
+prioridad cuando confirma el ID del stream; en Android 13 o posterior se consulta
+`AudioManager.getAudioDevicesForAttributes` con uso multimedia y contenido musical; si no hay
+resultado se usa una selección conectada del usuario y, como último recurso, una estimación por
+prioridad Bluetooth > USB > cable > altavoz integrado. La estimación excluye el auricular interno
+y evita Bluetooth SCO mientras haya otra salida. `EngineStatus.outputRouteSource` distingue estas
+fuentes; solo `CONFIRMADA_OBOE` pone `outputRouteConfirmed=true`.
+
+Los perfiles por tipo solo aplican HPF/corte de sub como sugerencia inicial al clasificar una salida
+y cuando `profilesByOutput` está activo. El tipo `UNKNOWN` no cambia los controles `filters` ni
+`tone`; headroom y techo del limitador se mantienen como protecciones separadas.
+
 ```
                           ┌───────────────────────────────────────────────┐
                           │   UI / AuraLineViewModel / EqualizerState     │
@@ -81,6 +93,7 @@ admiten. El modo de captura nativa tiene su propia cadena y solo recibe el audio
 | **Curva** | `FrequencyResponse.curveGainDb` es la fuente común de la vista, el headroom y la rejilla PreEq. Las 25 bandas visibles siguen siendo independientes de las bandas internas. |
 | **Captura nativa** | `CaptureAudioService` requiere consentimiento de `MediaProjection`; no reemplaza ni demuestra el procesamiento de una reproducción externa. |
 | **Estado de sesión** | `hasControl()` demuestra control del efecto, no que un reproductor esté reproduciendo por esa sesión. La app no afirma esa confirmación cuando Android no expone el vínculo. |
+| **Ruta de salida** | Oboe confirma únicamente su propio stream. Para la salida multimedia se consulta Android 13+; si esa consulta no está disponible, la ruta se estima por prioridad y se etiqueta como preferencia estimada. |
 
 ---
 

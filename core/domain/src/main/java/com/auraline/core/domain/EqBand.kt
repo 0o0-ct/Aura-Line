@@ -317,23 +317,8 @@ data class EqualizerState(
     /** Protección transitoria del dispositivo conectado; no forma parte del preset del usuario. */
     val outputExtraHeadroomDb: Float = 0f,
     /** Techo acústico transitorio; 0 deja intacto el techo elegido por el usuario. */
-    val outputLimiterCeilingDb: Float = 0f,
-    /** Afinación de reserva mientras aún no se ha clasificado una salida externa. */
-    val outputHpfEnabled: Boolean? = null,
-    val outputHpfCutoffHz: Float? = null,
-    val outputSubCutoffHz: Float? = null
+    val outputLimiterCeilingDb: Float = 0f
 )
-
-fun EqualizerState.processingFilters(): EqFilters {
-    if (outputHpfEnabled == null && outputHpfCutoffHz == null) return filters
-    return filters.copy(
-        hpfEnabled = outputHpfEnabled ?: filters.hpfEnabled,
-        hpfCutoffHz = outputHpfCutoffHz ?: filters.hpfCutoffHz
-    )
-}
-
-fun EqualizerState.processingTone(): ToneControls =
-    outputSubCutoffHz?.let { tone.copy(subCutoffHz = it) } ?: tone
 
 fun EqualizerState.isOutputLimiterEnabled(): Boolean =
     !bypass && (modules.limiter || outputLimiterCeilingDb < 0f)

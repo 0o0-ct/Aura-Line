@@ -16,8 +16,6 @@ import com.auraline.core.domain.bandCenterHz
 import com.auraline.core.domain.eqBandQForFrequency
 import com.auraline.core.domain.generateEqualizerBands
 import com.auraline.core.domain.isOutputLimiterEnabled
-import com.auraline.core.domain.processingFilters
-import com.auraline.core.domain.processingTone
 import com.auraline.core.domain.requiresBluetoothHeadroom
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
@@ -242,7 +240,7 @@ object NativeEngineBridge {
 
     private fun configureAuxBiquads(state: EqualizerState) {
         val eqEnabled = !state.bypass && state.modules.equalizer
-        val filters = state.processingFilters()
+        val filters = state.filters
         val configs = ArrayList<AuxBiquadConfig>(16)
         configs += AuxBiquadConfig(0, filters.hpfCutoffHz, 0f, 0.707f, eqEnabled && filters.hpfEnabled)
         configs += AuxBiquadConfig(1, filters.lpfCutoffHz, 0f, 0.707f, eqEnabled && filters.lpfEnabled)
@@ -255,7 +253,7 @@ object NativeEngineBridge {
             eqEnabled && filters.highShelfEnabled && kotlin.math.abs(filters.highShelfGainDb) >= 0.05f
         )
 
-        val tone = state.processingTone()
+        val tone = state.tone
         val toneBands = tone.bands.ifEmpty { fallbackToneBands(state.copy(tone = tone)) }
         toneBands.take(12).forEach { band ->
             val quick = band.id in setOf("sub", "bass", "mid", "treble")

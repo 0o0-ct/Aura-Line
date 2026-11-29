@@ -36,13 +36,22 @@ fun suggestedOutputDeviceKind(type: Int, productName: String?): OutputDeviceKind
         type == AudioDeviceInfo.TYPE_USB_HEADSET
     ) return null
 
-    val name = productName?.lowercase(Locale.ROOT).orEmpty()
+    val tokens = productName
+        ?.lowercase(Locale.ROOT)
+        ?.split(Regex("[^\\p{L}\\p{N}]+"))
+        ?.filter(String::isNotBlank)
+        .orEmpty()
     return when {
-        listOf("buds", "pods", "airpods", "ear").any(name::contains) -> OutputDeviceKind.EARBUDS
-        listOf("soundbar", "tv", "hifi").any(name::contains) -> OutputDeviceKind.HOME_SYSTEM
-        listOf("flip", "charge", "boom", "speaker", "parlante", "altavoz").any(name::contains) ->
+        tokens.any { token -> token == "ear" || listOf("buds", "pods", "airpods").any(token::startsWith) } ->
+            OutputDeviceKind.EARBUDS
+        tokens.any { token -> token == "tv" || token.startsWith("soundbar") } ->
+            OutputDeviceKind.HOME_SYSTEM
+        tokens.any { token ->
+            token == "go" || listOf("flip", "charge", "boom", "speaker", "parlante", "altavoz")
+                .any(token::startsWith)
+        } ->
             OutputDeviceKind.PORTABLE_SPEAKER
-        listOf("car", "auto").any(name::contains) -> OutputDeviceKind.CAR
+        tokens.any { it == "car" || it == "auto" } -> OutputDeviceKind.CAR
         else -> null
     }
 }

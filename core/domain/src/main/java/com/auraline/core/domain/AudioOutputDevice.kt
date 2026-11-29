@@ -1,5 +1,7 @@
 package com.auraline.core.domain
 
+import android.media.AudioDeviceInfo
+
 /**
  * Salida física que el sistema declara como conectada.
  *
@@ -54,13 +56,40 @@ fun resolveSelectedOutputDevice(
     return devices.firstOrNull { it.id == selectedId }
 }
 
-/**
- * Preferencia determinista para consumidores que necesiten elegir una salida conectada.
- * No predice la salida multimedia predeterminada de Android ni confirma una ruta abierta.
- */
-fun resolveOutputFallback(devices: List<AudioOutputDevice>): AudioOutputDevice? =
-    devices.firstOrNull { it.route == AudioRoute.SPEAKER }
-        ?: devices.firstOrNull()
+/** Prioridad determinista para estimar la salida multimedia cuando Android no la informa. */
+fun resolvePriorityOutputDevice(devices: List<AudioOutputDevice>): AudioOutputDevice? =
+    devices.asSequence()
+        .filter { it.deviceType != AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+        .minByOrNull { outputDevicePriority(it.deviceType) }
+
+/** Elige el perfil activo respetando la confianza de cada fuente y la preferencia conectada. */
+fun resolveActiveProfileDevice(
+    devices: List<AudioOutputDevice>,
+    oboeConfirmedDeviceId: Int?,
+    systemDeviceId: Int?,
+    selectedDeviceId: Int,
+    estimatedDeviceId: Int?
+): AudioOutputDevice? =
+    devices.firstOrNull { it.id == oboeConfirmedDeviceId }
+        ?: devices.firstOrNull { it.id == systemDeviceId }
+        ?: resolveSelectedOutputDevice(devices, selectedDeviceId)
+        ?: devices.firstOrNull { it.id == estimatedDeviceId }
+
+private fun outputDevicePriority(type: Int): Int = when (type) {
+    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+    AudioDeviceInfo.TYPE_HEARING_AID,
+    26, // TYPE_BLE_HEADSET
+    27, // TYPE_BLE_SPEAKER
+    30 -> 0 // TYPE_BLE_BROADCAST
+    AudioDeviceInfo.TYPE_USB_DEVICE,
+    AudioDeviceInfo.TYPE_USB_ACCESSORY,
+    AudioDeviceInfo.TYPE_USB_HEADSET -> 1
+    AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+    AudioDeviceInfo.TYPE_WIRED_HEADSET -> 2
+    AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> 3
+    AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> 5
+    else -> 4
+}
 
 private fun routeDisplayOrder(route: AudioRoute): Int = when (route) {
     AudioRoute.BLUETOOTH -> 0

@@ -56,6 +56,7 @@ import androidx.core.content.ContextCompat
 import com.auraline.app.R
 import com.auraline.app.domain.AuraLineViewModel
 import com.auraline.core.domain.AudioOutputDevice
+import com.auraline.core.domain.OutputRouteSource
 import com.auraline.core.ui.components.AuraCard
 import com.auraline.core.ui.components.AuraSliderRow
 import com.auraline.core.ui.components.AuraSwitch
@@ -263,7 +264,7 @@ fun SettingsScreen(
             SectionTitle(text = "Salida de audio")
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Elige la salida para el motor propio de AuraLine. Las apps externas siguen la ruta del sistema; aquí se muestra si la ruta activa está confirmada por reproducción o es una estimación.",
+                text = "Elige la salida para el motor propio de AuraLine. Las apps externas siguen la ruta del sistema; aquí se indica si Oboe confirma su stream o si la ruta es una consulta o estimación.",
                 color = colors.textSecondary,
                 fontSize = 12.sp
             )
@@ -271,7 +272,13 @@ fun SettingsScreen(
 
             OutputDeviceRow(
                 title = "Predeterminada del sistema",
-                subtitle = if (engine.outputRouteConfirmed) "Ruta activa confirmada: ${engine.routeLabel}" else "Ruta activa estimada: ${engine.routeLabel}",
+                subtitle = when (engine.outputRouteSource) {
+                    OutputRouteSource.CONFIRMADA_OBOE -> "Ruta activa confirmada por Oboe: ${engine.routeLabel}"
+                    OutputRouteSource.CONSULTA_SISTEMA -> "Ruta consultada al sistema: ${engine.routeLabel}"
+                    OutputRouteSource.ESTIMADA_PRIORIDAD,
+                    OutputRouteSource.SELECCION_USUARIO -> "Ruta activa: ${engine.routeLabel}"
+                    null -> "Ruta activa no identificada: ${engine.routeLabel}"
+                },
                 selected = settings.selectedOutputDeviceId == 0,
                 active = settings.selectedOutputDeviceId == 0 && engine.outputRouteConfirmed,
                 onClick = { viewModel.setSelectedOutputDevice(0) }

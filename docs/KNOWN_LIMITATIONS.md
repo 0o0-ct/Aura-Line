@@ -12,6 +12,7 @@
 3. **Captura de reproducción:** `CaptureAudioService` usa `AudioPlaybackCapture` solo después del consentimiento de `MediaProjection`. Apps con DRM o `allowAudioPlaybackCapture=false` pueden excluir su audio.
 4. **Curva del PreEq:** `DynamicsProcessing.EqBand.cutoffFrequency` es el extremo superior del intervalo. El motor muestrea la curva objetivo en una rejilla interna densa; el resultado es una aproximación por bandas, no un biquad paramétrico continuo.
 5. **Compatibilidad de densidad:** el Samsung `SM-G998U1` con Android 15 aceptó 24, 32, 48 y 64 bandas con el efecto habilitado y controlado. Otros dispositivos se prueban con densidades descendentes hasta 20.
+6. **Identificación de salida:** Android 13+ puede informar la ruta multimedia mediante `getAudioDevicesForAttributes`; en versiones anteriores (o si no hay resultado) se estima entre los dispositivos conectados. Esa estimación puede diferir de la ruta real y nunca se presenta como confirmación de Oboe.
 
 ---
 
@@ -26,7 +27,7 @@
 
 ## 3. Verificación disponible
 
-1. `:core:domain:testDebugUnitTest` y `:core:audio:testDebugUnitTest` pasan.
+1. `:core:domain:testDebugUnitTest`, `:core:audio:testDebugUnitTest`, `:core:data:testDebugUnitTest` y `:core:ui:testDebugUnitTest` pasan.
 2. `:app:assembleDebug` compila Kotlin y el DSP C++ para `arm64-v8a`, `armeabi-v7a`, `x86` y `x86_64`.
 3. `dynamicsProcessingBandCapacityIsMeasuredOnDevice` pasó en `SM-G998U1` (Android 15) y comprueba los conteos 24/32/48/64 con `hasControl()`.
 4. La comprobación de densidad solo valida capacidad/control del efecto; no demuestra que cualquier reproductor externo esté siendo procesado.

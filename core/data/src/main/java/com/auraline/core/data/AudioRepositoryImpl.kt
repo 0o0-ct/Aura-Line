@@ -25,6 +25,7 @@ import com.auraline.core.domain.ModuleState
 import com.auraline.core.domain.OutputAcousticProfiles
 import com.auraline.core.domain.OutputAcousticProfile
 import com.auraline.core.domain.OutputDeviceKind
+import com.auraline.core.domain.OutputRouteSource
 import com.auraline.core.domain.PendingDeviceKindPrompt
 import com.auraline.core.domain.UsageProfiles
 import com.auraline.core.domain.ReverbParams
@@ -65,6 +66,7 @@ import com.auraline.core.domain.withFactoryPreset
 import com.auraline.core.domain.resetAllBandValues
 import com.auraline.core.domain.resetBandValue
 import com.auraline.core.domain.resolveFocus
+import com.auraline.core.domain.resolveActiveProfileDevice
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -266,14 +268,10 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
     private fun applyRuntime(state: EqualizerState) {
         val assignedKind = currentProfileDeviceKey?.let(::kindForDevice)
         val kind = assignedKind ?: OutputDeviceKind.UNKNOWN
-        val unknownProfileActive = assignedKind == null || assignedKind == OutputDeviceKind.UNKNOWN
         val acousticProfile = OutputAcousticProfiles.forKind(kind)
         val effectiveState = state.copy(
             outputExtraHeadroomDb = acousticProfile.extraHeadroomDb,
-            outputLimiterCeilingDb = acousticProfile.limiterCeilingDb,
-            outputHpfEnabled = if (unknownProfileActive) acousticProfile.hpfEnabled else null,
-            outputHpfCutoffHz = if (unknownProfileActive) acousticProfile.hpfCutoffHz else null,
-            outputSubCutoffHz = if (unknownProfileActive) acousticProfile.subCutoffHz else null
+            outputLimiterCeilingDb = acousticProfile.limiterCeilingDb
         )
         _state.value = effectiveState
         AuraLineEngine.setState(effectiveState)
@@ -938,7 +936,7 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
             !profilesPrefs.getBoolean("device_tuned_$deviceKey", false)
         deviceProfileStore.setKind(deviceKey, kind)
 
-        if (firstAssignment && _settings.value.profilesByOutput) {
+        if (firstAssignment && _settings.value.profilesByOutput && kind != OutputDeviceKind.UNKNOWN) {
             val baseState = if (currentProfileDeviceKey == deviceKey) {
                 _state.value
             } else {
@@ -1012,12 +1010,19 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
     }
 
     private fun activeProfileDeviceKey(status: EngineStatus): String? {
-        val deviceId = if (status.outputRouteConfirmed) {
-            status.activeOutputDeviceId
-        } else {
-            _settings.value.selectedOutputDeviceId.takeIf { it != 0 }
+        val systemDeviceId = status.predictedOutputDeviceId.takeIf {
+            status.outputRouteSource == OutputRouteSource.CONSULTA_SISTEMA
         }
-        return deviceId?.let { id -> _outputDevices.value.firstOrNull { it.id == id }?.stableKey }
+        val estimatedDeviceId = status.predictedOutputDeviceId.takeIf {
+            status.outputRouteSource == OutputRouteSource.ESTIMADA_PRIORIDAD
+        }
+        return resolveActiveProfileDevice(
+            devices = _outputDevices.value,
+            oboeConfirmedDeviceId = status.activeOutputDeviceId.takeIf { status.outputRouteConfirmed },
+            systemDeviceId = systemDeviceId,
+            selectedDeviceId = _settings.value.selectedOutputDeviceId,
+            estimatedDeviceId = estimatedDeviceId
+        )?.stableKey
     }
 
     private fun updateActiveProfileDevice(status: EngineStatus) {

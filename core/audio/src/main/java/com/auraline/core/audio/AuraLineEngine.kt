@@ -1,6 +1,7 @@
 package com.auraline.core.audio
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
@@ -23,8 +24,10 @@ import com.auraline.core.domain.EngineStatus
 import com.auraline.core.domain.EqualizerState
 import com.auraline.core.domain.FrequencyResponse
 import com.auraline.core.domain.OboeOutputStatus
+import com.auraline.core.domain.OutputRouteSource
 import com.auraline.core.domain.generateEqualizerBands
 import com.auraline.core.domain.isOutputLimiterEnabled
+import com.auraline.core.domain.resolvePriorityOutputDevice
 import com.auraline.core.domain.resolveSelectedOutputDevice
 import com.auraline.core.domain.requiresBluetoothHeadroom
 import com.auraline.core.domain.sortedForDisplay
@@ -1176,18 +1179,39 @@ object AuraLineEngine {
         val sampleRate = manager?.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull() ?: 48000
         val connectedOutputs = manager?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
             ?.filter { it.isSink }
-            ?.map { AudioOutputDevice(it.id, deviceDisplayName(it), deviceTypeLabel(it.type), routeOf(it)) }
+            ?.map {
+                val name = deviceDisplayName(it)
+                AudioOutputDevice(
+                    id = it.id,
+                    name = name,
+                    typeLabel = deviceTypeLabel(it.type),
+                    route = routeOf(it),
+                    stableKey = stableOutputDeviceKey(it.address, name, it.type),
+                    deviceType = it.type,
+                    isBuiltInSpeaker = it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                )
+            }
             ?.sortedForDisplay()
             .orEmpty()
         val selectedDevice = resolveSelectedOutputDevice(connectedOutputs, selectedOutputDeviceId)
+        val systemDevice = querySystemMediaOutput(manager, connectedOutputs)
+        val estimatedDevice = resolvePriorityOutputDevice(connectedOutputs)
+        val predictedDevice = systemDevice ?: selectedDevice ?: estimatedDevice
         val outputStatus = oboeOutputStatus
         val openedDeviceId = outputStatus.openedDeviceId.takeIf { outputStatus.routeConfirmed }
         val openedDevice = connectedOutputs.firstOrNull { it.id == openedDeviceId }
         val routeConfirmed = outputStatus.routeConfirmed
+        val outputRouteSource = when {
+            routeConfirmed -> OutputRouteSource.CONFIRMADA_OBOE
+            systemDevice != null -> OutputRouteSource.CONSULTA_SISTEMA
+            selectedDevice != null -> OutputRouteSource.SELECCION_USUARIO
+            estimatedDevice != null -> OutputRouteSource.ESTIMADA_PRIORIDAD
+            else -> null
+        }
         val requestMatchesPreference = outputStatus.requestedDeviceId == selectedOutputDeviceId
         val outputSelectionApplied = requestMatchesPreference && outputStatus.selectionApplied
-        val route = if (routeConfirmed) openedDevice?.route ?: AudioRoute.UNKNOWN else AudioRoute.UNKNOWN
-        val outputName = if (routeConfirmed) openedDevice?.displayName ?: openedDeviceId?.let { "Salida Oboe ($it)" } else null
+        val route = if (routeConfirmed) openedDevice?.route ?: AudioRoute.UNKNOWN else predictedDevice?.route ?: AudioRoute.UNKNOWN
+        val outputName = if (routeConfirmed) openedDevice?.displayName ?: openedDeviceId?.let { "Salida Oboe ($it)" } else predictedDevice?.displayName
         val outputSelectionMessage = when {
             !outputStatus.streamStarted -> "Oboe aún no confirma un stream de salida abierto; la selección no se da por aplicada."
             !requestMatchesPreference ->
@@ -1293,7 +1317,7 @@ object AuraLineEngine {
         } else if (processingConfirmed) {
             val primary = sessions.first()
             processingState = AudioProcessingState.PROCESSING_AUDIO
-            stateDescription = "Sesión controlada: ${primary.owner} (Sesión ${primary.id}) hacia ${routeLabel(route, routeConfirmed)}. Confirmación por API: no es prueba acústica."
+            stateDescription = "Sesión controlada: ${primary.owner} (Sesión ${primary.id}) hacia ${routeLabel(route, outputRouteSource)}. Confirmación por API: no es prueba acústica."
             confirmationNote = "Confirmado por ID de sesión coincidente, reproducción activa y efecto habilitado con control."
         } else if (hasControlledSession) {
             val primary = sessions.first()
@@ -1342,7 +1366,8 @@ object AuraLineEngine {
             selectedOutputDeviceName = selectedDevice?.displayName ?: if (selectedOutputDeviceId == 0) "Predeterminada del sistema" else null,
             connectedOutputDeviceIds = connectedOutputs.map { it.id },
             requestedOutputDeviceId = outputStatus.requestedDeviceId,
-            predictedOutputDeviceId = null,
+            predictedOutputDeviceId = openedDeviceId ?: predictedDevice?.id,
+            outputRouteSource = outputRouteSource,
             openedOutputDeviceId = outputStatus.openedDeviceId,
             outputSelectionApplied = outputSelectionApplied,
             outputSelectionMessage = outputSelectionMessage,
@@ -1356,8 +1381,30 @@ object AuraLineEngine {
         )
     }
 
-    private fun routeLabel(route: AudioRoute, confirmed: Boolean): String =
-        if (confirmed) route.label else "${route.label} (estimada)"
+    private fun routeLabel(route: AudioRoute, source: OutputRouteSource?): String = when (source) {
+        OutputRouteSource.CONFIRMADA_OBOE -> route.label
+        OutputRouteSource.CONSULTA_SISTEMA -> "${route.label} (consulta del sistema)"
+        OutputRouteSource.ESTIMADA_PRIORIDAD,
+        OutputRouteSource.SELECCION_USUARIO -> "${route.label} (preferencia estimada)"
+        null -> route.label
+    }
+
+    private fun querySystemMediaOutput(
+        manager: AudioManager?,
+        connectedOutputs: List<AudioOutputDevice>
+    ): AudioOutputDevice? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || manager == null) return null
+        val mediaAttributes = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build()
+        val routedDevices = runCatching { manager.getAudioDevicesForAttributes(mediaAttributes) }
+            .getOrNull()
+            .orEmpty()
+        return routedDevices.firstNotNullOfOrNull { routed ->
+            connectedOutputs.firstOrNull { it.id == routed.id }
+        }
+    }
 
     private fun friendlyPackageName(pkg: String): String = when {
         pkg.contains("spotify", ignoreCase = true) -> "Spotify"

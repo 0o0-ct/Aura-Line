@@ -36,6 +36,11 @@ class OutputDeviceKindTest {
         assertEquals(OutputDeviceKind.HOME_SYSTEM, suggestedOutputDeviceKind(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, "Living room TV"))
         assertEquals(OutputDeviceKind.CAR, suggestedOutputDeviceKind(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, "Car audio"))
         assertEquals(OutputDeviceKind.PORTABLE_SPEAKER, suggestedOutputDeviceKind(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, "JBL Flip"))
+        assertEquals(OutputDeviceKind.EARBUDS, suggestedOutputDeviceKind(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, "Galaxy Buds2 Pro"))
+        assertEquals(OutputDeviceKind.PORTABLE_SPEAKER, suggestedOutputDeviceKind(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, "JBL Flip 6"))
+        assertNull(suggestedOutputDeviceKind(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, "Gear S3"))
+        assertNull(suggestedOutputDeviceKind(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, "Autobus"))
+        assertEquals(OutputDeviceKind.HOME_SYSTEM, suggestedOutputDeviceKind(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, "Mi TV"))
     }
 
     @Test
@@ -74,19 +79,17 @@ class OutputDeviceKindTest {
     }
 
     @Test
-    fun pendingUnknownProfileUsesSafeCutsWithoutChangingSavedUserControls() {
+    fun unknownProfileDefaultsDoNotRewriteSavedUserControls() {
         val state = EqualizerState(
             filters = EqFilters(hpfCutoffHz = 35f),
-            tone = ToneControls(subCutoffHz = 30f),
-            outputHpfEnabled = true,
-            outputHpfCutoffHz = OutputAcousticProfiles.UNKNOWN_HPF_HZ,
-            outputSubCutoffHz = OutputAcousticProfiles.UNKNOWN_SUB_HZ
+            tone = ToneControls(subCutoffHz = 80f)
         )
+        val unknownProfile = OutputAcousticProfiles.forKind(OutputDeviceKind.UNKNOWN)
 
         assertEquals(35f, state.filters.hpfCutoffHz, 0f)
-        assertEquals(30f, state.tone.subCutoffHz, 0f)
-        assertEquals(20f, state.processingFilters().hpfCutoffHz, 0f)
-        assertEquals(50f, state.processingTone().subCutoffHz, 0f)
+        assertEquals(80f, state.tone.subCutoffHz, 0f)
+        assertEquals(20f, unknownProfile.hpfCutoffHz, 0f)
+        assertEquals(50f, unknownProfile.subCutoffHz, 0f)
     }
 
     @Test

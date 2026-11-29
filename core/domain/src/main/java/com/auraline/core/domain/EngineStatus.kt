@@ -13,6 +13,14 @@ enum class AudioRoute(val label: String) {
 fun AudioRoute.requiresBluetoothHeadroom(): Boolean =
     this == AudioRoute.BLUETOOTH || this == AudioRoute.UNKNOWN
 
+/** Fuente usada para resolver la salida multimedia; solo Oboe confirma un stream abierto. */
+enum class OutputRouteSource {
+    CONFIRMADA_OBOE,
+    CONSULTA_SISTEMA,
+    ESTIMADA_PRIORIDAD,
+    SELECCION_USUARIO
+}
+
 /** Una etapa del procesamiento, con su estado real (no simulado). */
 data class EffectStage(
     val name: String,
@@ -97,8 +105,9 @@ data class EngineStatus(
     val connectedOutputDeviceIds: List<Int> = emptyList(),
     /** ID que NativeEngine/Oboe recibió del estado seleccionado en preferencias. */
     val requestedOutputDeviceId: Int = 0,
-    /** Nulo: Android no expone una predicción pública fiable de la ruta multimedia previa a abrir. */
+    /** Ruta multimedia resuelta; no es una confirmación Oboe salvo que outputRouteConfirmed sea true. */
     val predictedOutputDeviceId: Int? = null,
+    val outputRouteSource: OutputRouteSource? = null,
     val openedOutputDeviceId: Int? = null,
     val outputSelectionApplied: Boolean = false,
     val outputSelectionMessage: String = "",
@@ -116,8 +125,12 @@ data class EngineStatus(
     /** Etiqueta honesta: no presenta una ruta estimada como si Oboe la hubiera abierto. */
     val routeLabel: String
         get() = when {
-            !outputRouteConfirmed -> "${route.label} (preferencia estimada)"
-            route == AudioRoute.UNKNOWN -> "${route.label} (ID de Oboe confirmado)"
+            outputRouteSource == OutputRouteSource.CONFIRMADA_OBOE && route == AudioRoute.UNKNOWN ->
+                "${route.label} (ID de Oboe confirmado)"
+            outputRouteSource == OutputRouteSource.CONFIRMADA_OBOE -> route.label
+            outputRouteSource == OutputRouteSource.CONSULTA_SISTEMA -> "${route.label} (consulta del sistema)"
+            outputRouteSource == OutputRouteSource.ESTIMADA_PRIORIDAD ||
+                outputRouteSource == OutputRouteSource.SELECCION_USUARIO -> "${route.label} (preferencia estimada)"
             else -> route.label
         }
 }

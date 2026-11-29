@@ -1,5 +1,7 @@
 package com.auraline.core.domain
 
+import android.media.AudioDeviceInfo
+
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -8,9 +10,22 @@ import org.junit.Test
 
 class AudioOutputDeviceTest {
 
-    private val speaker = AudioOutputDevice(1, "Altavoz", "Altavoz del teléfono", AudioRoute.SPEAKER)
-    private val bt = AudioOutputDevice(10, "Auriculares BT", "Bluetooth A2DP", AudioRoute.BLUETOOTH)
-    private val usb = AudioOutputDevice(20, "DAC USB", "Audio USB", AudioRoute.USB)
+    private val speaker = AudioOutputDevice(
+        1, "Altavoz", "Altavoz del teléfono", AudioRoute.SPEAKER,
+        deviceType = AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+    )
+    private val bt = AudioOutputDevice(
+        10, "Auriculares BT", "Bluetooth A2DP", AudioRoute.BLUETOOTH,
+        deviceType = AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+    )
+    private val usb = AudioOutputDevice(
+        20, "DAC USB", "Audio USB", AudioRoute.USB,
+        deviceType = AudioDeviceInfo.TYPE_USB_DEVICE
+    )
+    private val wired = AudioOutputDevice(
+        30, "Auriculares cableados", "Auriculares con cable", AudioRoute.WIRED_HEADSET,
+        deviceType = AudioDeviceInfo.TYPE_WIRED_HEADSET
+    )
 
     @Test
     fun resolveSelected_returnsNullForSystemDefault() {
@@ -28,10 +43,29 @@ class AudioOutputDeviceTest {
     }
 
     @Test
-    fun fallbackPrefersSpeakerThenFirst() {
-        assertEquals(speaker, resolveOutputFallback(listOf(bt, speaker, usb)))
-        assertEquals(bt, resolveOutputFallback(listOf(bt, usb)))
-        assertNull(resolveOutputFallback(emptyList()))
+    fun priorityPrefersBluetoothThenUsbThenWiredThenSpeaker() {
+        assertEquals(bt, resolvePriorityOutputDevice(listOf(speaker, wired, usb, bt)))
+        assertEquals(usb, resolvePriorityOutputDevice(listOf(speaker, wired, usb)))
+        assertEquals(wired, resolvePriorityOutputDevice(listOf(speaker, wired)))
+        assertEquals(speaker, resolvePriorityOutputDevice(listOf(speaker)))
+        assertNull(resolvePriorityOutputDevice(emptyList()))
+    }
+
+    @Test
+    fun priorityNeverChoosesPhoneEarpieceAndAvoidsScoWhenAnAlternativeExists() {
+        val earpiece = AudioOutputDevice(
+            2, "Auricular interno", "Auricular", AudioRoute.UNKNOWN,
+            deviceType = AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+        )
+        val sco = AudioOutputDevice(
+            3, "Bluetooth llamada", "Bluetooth SCO", AudioRoute.BLUETOOTH,
+            deviceType = AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+        )
+
+        assertEquals(speaker, resolvePriorityOutputDevice(listOf(earpiece, speaker)))
+        assertEquals(speaker, resolvePriorityOutputDevice(listOf(sco, speaker)))
+        assertNull(resolvePriorityOutputDevice(listOf(earpiece)))
+        assertEquals(sco, resolvePriorityOutputDevice(listOf(sco)))
     }
 
     @Test
@@ -75,5 +109,56 @@ class AudioOutputDeviceTest {
         assertNull(status.openedOutputDeviceId)
         assertFalse(status.outputSelectionApplied)
         assertFalse(status.outputRouteConfirmed)
+    }
+
+    @Test
+    fun activeProfileResolutionUsesOboeThenSystemThenConnectedSelectionThenEstimate() {
+        val devices = listOf(speaker, bt, usb, wired)
+
+        assertEquals(
+            wired,
+            resolveActiveProfileDevice(devices, wired.id, bt.id, usb.id, speaker.id)
+        )
+        assertEquals(
+            bt,
+            resolveActiveProfileDevice(devices, null, bt.id, usb.id, speaker.id)
+        )
+        assertEquals(
+            usb,
+            resolveActiveProfileDevice(devices, null, null, usb.id, speaker.id)
+        )
+        assertEquals(
+            speaker,
+            resolveActiveProfileDevice(devices, null, null, 0, speaker.id)
+        )
+        assertEquals(
+            speaker,
+            resolveActiveProfileDevice(devices, null, null, 999, speaker.id)
+        )
+    }
+
+    @Test
+    fun routeLabelKeepsSystemQueryAndEstimateDistinctFromOboeConfirmation() {
+        val systemQuery = EngineStatus(
+            route = AudioRoute.BLUETOOTH,
+            predictedOutputDeviceId = bt.id,
+            outputRouteSource = OutputRouteSource.CONSULTA_SISTEMA
+        )
+        val estimate = EngineStatus(
+            route = AudioRoute.BLUETOOTH,
+            predictedOutputDeviceId = bt.id,
+            outputRouteSource = OutputRouteSource.ESTIMADA_PRIORIDAD
+        )
+        val confirmed = EngineStatus(
+            route = AudioRoute.BLUETOOTH,
+            outputRouteConfirmed = true,
+            activeOutputDeviceId = bt.id,
+            outputRouteSource = OutputRouteSource.CONFIRMADA_OBOE
+        )
+
+        assertFalse(systemQuery.outputRouteConfirmed)
+        assertEquals("Bluetooth (consulta del sistema)", systemQuery.routeLabel)
+        assertEquals("Bluetooth (preferencia estimada)", estimate.routeLabel)
+        assertEquals("Bluetooth", confirmed.routeLabel)
     }
 }
