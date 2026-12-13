@@ -1,7 +1,6 @@
 package com.auraline.app.ui
 
 import android.Manifest
-import android.content.ComponentName
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -67,12 +66,19 @@ class MainActivity : ComponentActivity() {
 
             if (repositoryReady) {
                 val settings by viewModel.settings.collectAsState()
-                AuraLineTheme(paletteKey = settings.theme.paletteKey, darkTheme = true) {
+                AuraLineTheme(
+                    paletteKey = settings.theme.paletteKey,
+                    darkTheme = true,
+                    glassIntensity = settings.glassIntensity
+                ) {
                     LaunchedEffect(Unit) {
                         requestNotificationPermission()
                     }
-                    LaunchedEffect(settings.autoStart) {
-                        syncBootReceiver(settings.autoStart)
+                    LaunchedEffect(Unit) {
+                        // Repara instalaciones antiguas que dejaron el receptor deshabilitado
+                        // en PackageManager. El manifest ya lo declara habilitado y onReceive
+                        // decide leyendo la preferencia autoStart.
+                        BootReceiver.setEnabled(this@MainActivity, true)
                     }
                     AuraLineApp(viewModel = viewModel)
                 }
@@ -109,19 +115,6 @@ class MainActivity : ComponentActivity() {
         ) == PackageManager.PERMISSION_GRANTED
         if (!granted) {
             permissionLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
-        }
-    }
-
-    /** El receiver de arranque sólo existe cuando el usuario activa el inicio automático. */
-    private fun syncBootReceiver(enabled: Boolean) {
-        val component = ComponentName(this, BootReceiver::class.java)
-        val state = if (enabled) {
-            PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-        } else {
-            PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-        }
-        runCatching {
-            packageManager.setComponentEnabledSetting(component, state, PackageManager.DONT_KILL_APP)
         }
     }
 }
