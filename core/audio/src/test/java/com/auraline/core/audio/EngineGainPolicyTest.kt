@@ -96,7 +96,8 @@ class EngineGainPolicyTest {
                     threshold = -18f,
                     ratio = 3f,
                     makeupGain = 5f
-                )
+                ),
+                modules = ModuleState(compressor = true)
             )
         )
 
