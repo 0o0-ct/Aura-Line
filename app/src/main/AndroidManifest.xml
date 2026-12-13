@@ -8,9 +8,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <application
         android:name=".AuraLineApplication"
@@ -37,21 +39,27 @@
         <service
             android:name=".audio.AudioForegroundService"
             android:exported="false"
-            android:foregroundServiceType="mediaPlayback" />
+            android:foregroundServiceType="mediaPlayback|specialUse">
+            <!-- Android 15 prohíbe lanzar mediaPlayback desde BOOT_COMPLETED; el arranque
+                 usa specialUse (procesado continuo del audio de salida del dispositivo). -->
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Procesamiento continuo del audio de salida del dispositivo (ecualizador global) tras el arranque" />
+        </service>
 
         <service
             android:name=".audio.CaptureAudioService"
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
 
-        <!-- Se habilita desde Ajustes sólo si el usuario activa el inicio automático -->
+        <!-- Siempre habilitado: onReceive decide leyendo la preferencia auto_start.
+             Así una reinstalación no pierde el inicio automático. -->
         <receiver
             android:name=".audio.BootReceiver"
-            android:enabled="false"
+            android:enabled="true"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
 
