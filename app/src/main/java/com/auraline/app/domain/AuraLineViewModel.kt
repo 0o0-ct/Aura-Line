@@ -24,6 +24,7 @@ class AuraLineViewModel(private val repository: AudioRepository) : ViewModel() {
     val engine: StateFlow<EngineStatus> = repository.engineStatus
     val outputDevices = repository.outputDevices
     val pendingDeviceKindPrompt = repository.pendingDeviceKindPrompt
+    val notices = repository.notices
     val nativeTelemetry = com.auraline.app.audio.NativeEngineBridge.telemetry
 
     init {
@@ -104,6 +105,15 @@ class AuraLineViewModel(private val repository: AudioRepository) : ViewModel() {
     fun setNumBands(count: Int) = repository.setNumBands(count)
     fun setHapticFeedback(enabled: Boolean) = repository.setHapticFeedback(enabled)
     fun setPalette(key: String, color: Int) = repository.setThemePalette(key, color)
+
+    fun setGlassIntensity(intensity: Int) =
+        repository.saveSettings(repository.getSettings().copy(glassIntensity = intensity.coerceIn(0, 100)))
+
+    fun setReactiveBackdrop(enabled: Boolean) =
+        repository.saveSettings(repository.getSettings().copy(reactiveBackdrop = enabled))
+
+    fun setHasCompletedTour(completed: Boolean) =
+        repository.saveSettings(repository.getSettings().copy(hasCompletedTour = completed))
 
     fun setProfilesByOutput(enabled: Boolean) =
         repository.saveSettings(repository.getSettings().copy(profilesByOutput = enabled))
