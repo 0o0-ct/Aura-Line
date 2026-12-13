@@ -195,7 +195,7 @@ object FrequencyResponse {
             val midQ = (midHz / (highHz - lowHz)).coerceIn(0.1f, 20f)
             return (
                 shelfMagnitudeDb(frequencyHz, tone.subCutoffHz, tone.subDb, 0.707f, sampleRateHz, true) +
-                    shelfMagnitudeDb(frequencyHz, lowHz, tone.bassDb, 0.707f, sampleRateHz, true) +
+                    peakingMagnitudeDb(frequencyHz, lowHz, tone.bassDb, 1f, sampleRateHz) +
                     peakingMagnitudeDb(frequencyHz, midHz, tone.midDb, midQ, sampleRateHz) +
                     shelfMagnitudeDb(frequencyHz, highHz, tone.trebleDb, 0.707f, sampleRateHz, false)
                 ).coerceIn(-MAX_BAND_GAIN_DB, MAX_BAND_GAIN_DB)
@@ -251,7 +251,9 @@ object FrequencyResponse {
     ): Float {
         if (state.bypass) return 0f
         val tone = parametricToneGainDb(state.tone, centerHz)
-        val filters = if (eqActive) auxiliaryFilterGainDb(state.filters, centerHz) else 0f
+        // Tono y filtros auxiliares son controles independientes del módulo de
+        // 25 bandas: deben sonar aunque el usuario apague el ecualizador gráfico.
+        val filters = auxiliaryFilterGainDb(state.filters, centerHz)
         val base = if (eqActive) bandGainDb else 0f
         return (base + filters + tone).coerceIn(-MAX_BAND_GAIN_DB, MAX_BAND_GAIN_DB)
     }
@@ -275,9 +277,11 @@ object FrequencyResponse {
                     sampleRateHz = fs
                 ).toDouble()
             }
-            gain += auxiliaryFilterGainDb(state.filters, frequency, fs).toDouble()
         }
 
+        // HPF, LPF, estanterías y tono se aplican siempre que no haya bypass,
+        // sin depender del interruptor del ecualizador de 25 bandas.
+        gain += auxiliaryFilterGainDb(state.filters, frequency, fs).toDouble()
         gain += parametricToneGainDb(state.tone, frequency, fs).toDouble()
         return gain.toFloat().coerceIn(-MAX_BAND_GAIN_DB, MAX_BAND_GAIN_DB)
     }
@@ -405,7 +409,12 @@ object FrequencyResponse {
         }
     }
 
-    /** Headroom que el motor resta al preamp. Espejo de `AuraLineEngine.headroomDb`. */
+    /**
+     * Headroom estimado a partir de la curva. Se conserva como referencia y para
+     * el cálculo informativo de AutoPreamp, pero NO se resta de la salida: atenuar
+     * todo el espectro al subir un fader era justamente lo que hacía que el audio
+     * se percibiera más bajo y "opaco". La protección real la hace el limitador.
+     */
     fun headroomDb(
         state: EqualizerState,
         peakBoostDb: Float,
@@ -505,8 +514,8 @@ object FrequencyResponse {
                         )
                     }
                 }
-                gain += auxiliaryFilterGainDb(state.filters, frequencyHz, fs)
             }
+            gain += auxiliaryFilterGainDb(state.filters, frequencyHz, fs)
             gain += parametricToneGainDb(state.tone, frequencyHz, fs)
             return gain
         }
@@ -522,22 +531,41 @@ object FrequencyResponse {
         return peak.coerceAtLeast(0f)
     }
 
-    /** Ganancia global de entrada: preamp manual menos headroom, aplicado una sola vez. */
+    /**
+     * Ganancia global de entrada: SOLO el Preamp manual elegido por el usuario.
+     *
+     * Los realces de banda, tono y filtros no restan ganancia global. Si la suma
+     * de Preamp + curva supera el techo, el limitador de seguridad controla los
+     * picos sin bajar el volumen medio ni "opacar" el sonido.
+     *
+     * `gainsDb`, `isBluetooth`, `responseModel` y `sampleRateHz` se mantienen en
+     * la firma para conservar la API compartida con los motores y la UI.
+     */
     fun flatGainDb(
         state: EqualizerState,
-        gainsDb: FloatArray,
-        isBluetooth: Boolean,
-        responseModel: ResponseModel = ResponseModel.ANDROID_DYNAMICS_PROCESSING,
-        sampleRateHz: Float = 48_000f
+        @Suppress("UNUSED_PARAMETER") gainsDb: FloatArray,
+        @Suppress("UNUSED_PARAMETER") isBluetooth: Boolean,
+        @Suppress("UNUSED_PARAMETER") responseModel: ResponseModel = ResponseModel.ANDROID_DYNAMICS_PROCESSING,
+        @Suppress("UNUSED_PARAMETER") sampleRateHz: Float = 48_000f
     ): Float {
         if (state.bypass) return 0f
-        val peak = if (responseModel == ResponseModel.NATIVE_BIQUAD) {
-            nativePeakResponseBoostDb(state, gainsDb, activeBands(state, state.bands), sampleRateHz)
-        } else {
-            peakCurveBoostDb(state, sampleRateHz)
-        }
-        return (state.preampDb - headroomDb(state, peak, isBluetooth, sampleRateHz)).coerceIn(-60f, 36f)
+        return state.preampDb.coerceIn(-60f, 36f)
     }
+
+    /**
+     * Indica si la Auto-Protección debe armar el limitador de seguridad.
+     *
+     * Es determinista: con la Auto-Protección encendida el limitador queda armado aunque
+     * la curva sea plana y el Preamp esté a 0 dB. Así el interruptor tiene un efecto real
+     * y comprobable en todas las cadenas; antes sólo actuaba si había realce positivo.
+     * El limitador manual (`modules.limiter`) sigue funcionando de forma independiente.
+     *
+     * @param peakBoostDb se conserva por compatibilidad de la API; ya no decide el estado.
+     */
+    fun safetyLimiterRequired(
+        state: EqualizerState,
+        @Suppress("UNUSED_PARAMETER") peakBoostDb: Float
+    ): Boolean = !state.bypass && state.autoPreamp
 
     /**
      * Magnitud de un biquad peaking RBJ en dB, utilizada por el backend Oboe.
