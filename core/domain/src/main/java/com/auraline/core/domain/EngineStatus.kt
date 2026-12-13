@@ -118,7 +118,17 @@ data class EngineStatus(
     val sessionDetected: Boolean = false,
     val playerIdentified: Boolean = false,
     val processingConfirmed: Boolean = false,
-    val confirmationNote: String = ""
+    val confirmationNote: String = "",
+    /**
+     * Estado del limitador leído de vuelta del efecto real (`getLimiterByChannelIndex`),
+     * no de la preferencia. Sirve como indicador visible y como evidencia de que el
+     * interruptor de Auto-Protección llega a la cadena de audio.
+     */
+    val limiterActive: Boolean = false,
+    val limiterThresholdDb: Float = 0f,
+    val limiterRatio: Float = 1f,
+    /** Cadenas (global y por sesión) con el limitador habilitado. */
+    val limiterChains: Int = 0
 ) {
     val activeStages: Int get() = stages.count { it.active }
 
