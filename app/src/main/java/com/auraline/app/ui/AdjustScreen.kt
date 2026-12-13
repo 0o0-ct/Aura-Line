@@ -195,6 +195,31 @@ fun AdjustScreen(
             .padding(top = LocalHeaderHeight.current + 12.dp, bottom = LocalBottomBarHeight.current + 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        if (!state.motorEnabled) {
+            AuraSurface(depth = AuraDepth.Surface, modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Motor de audio en pausa",
+                            color = colors.warning,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Activa el interruptor del motor (arriba) para escuchar los cambios en Ajustar.",
+                            color = colors.textSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+        }
         // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
         // BARRA DE ACCIONES SUPERIORES - Fila 1: A/B y Selector de vista (Gráfico vs Faders)
         // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -1194,7 +1219,12 @@ private fun PreampControlCard(
                                 .padding(horizontal = 8.dp, vertical = 3.dp)
                         ) {
                             Text(
-                                text = "AutoHeadroom",
+                                text = "Protección %.1f dBFS".format(
+                                    kotlin.math.min(
+                                        state.compressor.limiterCeiling,
+                                        state.outputLimiterCeilingDb
+                                    )
+                                ),
                                 color = colors.positive,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold
