@@ -96,20 +96,21 @@ data class AuraStatus(
 fun AuraSurface(
     modifier: Modifier = Modifier,
     depth: AuraDepth = AuraDepth.Surface,
-    shapeRadius: Dp = 20.dp,
+    shapeRadius: Dp = 24.dp,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val colors = AuraTheme.colors
     val shape = RoundedCornerShape(shapeRadius)
     val surface = when (depth) {
-        AuraDepth.Surface -> colors.glassSurfaceEnd
+        AuraDepth.Surface -> colors.surface
         AuraDepth.Raised -> colors.surfaceElevated
-        AuraDepth.Floating -> colors.glassSurfaceStart
-        AuraDepth.Overlay -> colors.surfaceElevated.copy(alpha = 0.97f)
+        AuraDepth.Floating -> colors.surfaceElevated
+        AuraDepth.Overlay -> colors.surfaceElevated
     }
     val border = when (depth) {
-        AuraDepth.Surface -> colors.glassBorderBottom
-        AuraDepth.Raised, AuraDepth.Floating, AuraDepth.Overlay -> colors.glassBorderTop
+        AuraDepth.Surface -> colors.outline.copy(alpha = 0.55f)
+        AuraDepth.Raised -> colors.outline.copy(alpha = 0.72f)
+        AuraDepth.Floating, AuraDepth.Overlay -> colors.accent.copy(alpha = 0.36f)
     }
 
     Column(
@@ -142,10 +143,17 @@ fun AuraChip(
             AuraChipState.Default -> R.string.aura_not_selected
         }
     )
-    val container = if (selected) {
-        colors.accent.copy(alpha = if (state == AuraChipState.Preview) 0.16f else 0.24f)
-    } else {
-        colors.surfaceElevated.copy(alpha = 0.68f)
+    val container = when (state) {
+        AuraChipState.Selected -> colors.accent
+        AuraChipState.Preview -> colors.accent.copy(alpha = 0.22f)
+        AuraChipState.Disabled -> colors.surfaceSunken
+        AuraChipState.Default -> colors.surfaceElevated
+    }
+    val fg = when (state) {
+        AuraChipState.Selected -> colors.onAccent
+        AuraChipState.Preview -> colors.accent
+        AuraChipState.Disabled -> colors.textSecondary
+        AuraChipState.Default -> colors.textPrimary
     }
 
     Box(
@@ -155,7 +163,7 @@ fun AuraChip(
             .background(container, shape)
             .border(
                 1.dp,
-                if (selected) colors.accent.copy(alpha = 0.75f) else colors.outline.copy(alpha = 0.45f),
+                if (selected) colors.accent else colors.outline.copy(alpha = 0.55f),
                 shape
             )
             .clickable(enabled = enabled, onClick = {
@@ -171,9 +179,9 @@ fun AuraChip(
     ) {
         Text(
             text = label,
-            color = if (selected) colors.accent else colors.textPrimary,
+            color = fg,
             fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
         )
     }
 }
@@ -195,12 +203,12 @@ fun AuraStatusPill(
     Row(
         modifier = modifier
             .clip(shape)
-            .background(colors.neumorphicCavity, shape)
-            .border(1.dp, statusColor.copy(alpha = 0.32f), shape)
+            .background(colors.surfaceElevated, shape)
+            .border(1.dp, statusColor.copy(alpha = 0.40f), shape)
             .semantics {
                 contentDescription = "${status.text}: ${status.state.name}"
             }
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+            .padding(horizontal = 11.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp)
     ) {
@@ -241,17 +249,19 @@ fun AuraBandFader(
     onInteractionStart: () -> Unit = {},
     onInteractionEnd: () -> Unit = {},
     onDragStart: () -> Unit = {},
-    onDragEnd: () -> Unit = {}
+    onDragEnd: () -> Unit = {},
+    accentColor: Color = AuraTheme.colors.accent,
+    showDragBubble: Boolean = true
 ) {
     val colors = AuraTheme.colors
     val haptic = hapticFeedback()
     val touchSlop = LocalViewConfiguration.current.touchSlop
-    val activeTrackBrush = remember(colors.accent, colors.textSecondary, isSelected) {
+    val activeTrackBrush = remember(accentColor, isSelected) {
         if (isSelected) {
-            Brush.verticalGradient(listOf(colors.accent.copy(alpha = 0.78f), colors.accent))
+            Brush.verticalGradient(listOf(accentColor, accentColor.copy(alpha = 0.72f)))
         } else {
             Brush.verticalGradient(
-                listOf(colors.textSecondary.copy(alpha = 0.26f), colors.textSecondary.copy(alpha = 0.42f))
+                listOf(accentColor.copy(alpha = 0.68f), accentColor.copy(alpha = 0.36f))
             )
         }
     }
@@ -410,7 +420,7 @@ fun AuraBandFader(
                 if (isSelected) {
                     val glowPadding = 3.dp.toPx()
                     drawRoundRect(
-                        color = colors.accent.copy(alpha = 0.12f),
+                        color = accentColor.copy(alpha = 0.16f),
                         topLeft = Offset(trackX - glowPadding, 0f),
                         size = Size(trackPx + glowPadding * 2f, h),
                         cornerRadius = CornerRadius((trackPx + glowPadding * 2f) / 2f)
@@ -418,7 +428,7 @@ fun AuraBandFader(
                 }
 
                 drawRoundRect(
-                    color = colors.neumorphicCavity,
+                    color = colors.surfaceSunken,
                     topLeft = Offset(trackX, 0f),
                     size = Size(trackPx, h),
                     cornerRadius = trackCorner
@@ -435,14 +445,14 @@ fun AuraBandFader(
                     )
                 }
                 drawRoundRect(
-                    color = if (isSelected) colors.accent.copy(alpha = 0.9f) else colors.outline.copy(alpha = 0.28f),
+                    color = if (isSelected) accentColor.copy(alpha = 0.92f) else colors.outline.copy(alpha = 0.42f),
                     topLeft = Offset(trackX, 0f),
                     size = Size(trackPx, h),
                     cornerRadius = trackCorner,
                     style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx())
                 )
                 drawLine(
-                    color = if (isSelected) colors.accent.copy(alpha = 0.85f) else colors.textSecondary.copy(alpha = 0.58f),
+                    color = if (isSelected) accentColor.copy(alpha = 0.90f) else colors.textSecondary.copy(alpha = 0.62f),
                     start = Offset(trackX + 4.dp.toPx(), centerY),
                     end = Offset(trackX + trackPx - 4.dp.toPx(), centerY),
                     strokeWidth = 1.dp.toPx()
@@ -453,25 +463,45 @@ fun AuraBandFader(
                 val thumbTop = (thumbY - thumbHeight / 2f).coerceIn(0f, h - thumbHeight)
                 val thumbX = (w - thumbWidth) / 2f
                 val thumbCorner = CornerRadius(thumbHeight / 2f)
+                val onThumb = com.auraline.core.ui.theme.readableOn(accentColor)
                 drawRoundRect(
-                    color = if (isSelected) colors.accent else colors.surfaceElevated,
+                    color = if (isSelected || isDragging) accentColor else colors.surfaceElevated,
                     topLeft = Offset(thumbX, thumbTop),
                     size = Size(thumbWidth, thumbHeight),
                     cornerRadius = thumbCorner
                 )
                 drawRoundRect(
-                    color = if (isSelected) colors.onAccent.copy(alpha = 0.85f) else colors.outline.copy(alpha = 0.65f),
+                    color = if (isSelected || isDragging) onThumb.copy(alpha = 0.85f) else accentColor.copy(alpha = 0.65f),
                     topLeft = Offset(thumbX, thumbTop),
                     size = Size(thumbWidth, thumbHeight),
                     cornerRadius = thumbCorner,
                     style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx())
                 )
                 drawLine(
-                    color = if (isSelected) colors.onAccent else colors.textSecondary,
-                    start = Offset(thumbX + thumbWidth * 0.38f, thumbY),
-                    end = Offset(thumbX + thumbWidth * 0.62f, thumbY),
-                    strokeWidth = 1.5.dp.toPx()
+                    color = if (isSelected || isDragging) onThumb else accentColor,
+                    start = Offset(thumbX + thumbWidth * 0.36f, thumbY),
+                    end = Offset(thumbX + thumbWidth * 0.64f, thumbY),
+                    strokeWidth = 1.6.dp.toPx()
                 )
+            }
+
+            if (isDragging && showDragBubble) {
+                AuraGlassSurface(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 4.dp),
+                    shape = RoundedCornerShape(999.dp),
+                    accentGlow = accentColor
+                ) {
+                    Text(
+                        text = "%+.1f".format(localValue).replace('.', ','),
+                        color = colors.textPrimary,
+                        fontFamily = com.auraline.core.ui.theme.AuraMonoFontFamily,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                    )
+                }
             }
         }
         Text(
@@ -668,6 +698,7 @@ fun AuraFilledSlider(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     label: String = "",
+    trackHeight: androidx.compose.ui.unit.Dp = 14.dp,
     onValueChangeFinished: () -> Unit = {}
 ) {
     val colors = AuraTheme.colors
@@ -677,10 +708,11 @@ fun AuraFilledSlider(
     val rangeSpan = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
     val fraction = ((value - valueRange.start) / rangeSpan).coerceIn(0f, 1f)
 
+    val containerHeight = (trackHeight * 2.2f).coerceAtLeast(40.dp)
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(40.dp)
+            .height(containerHeight)
             .semantics {
                 contentDescription = label
                 stateDescription = "%.1f".format(value)
@@ -729,13 +761,13 @@ fun AuraFilledSlider(
         contentAlignment = Alignment.CenterStart
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val trackHeight = 14.dp.toPx()
-            val trackTop = (size.height - trackHeight) / 2f
-            val trackCorner = CornerRadius(trackHeight / 2f)
+            val trackHeightPx = trackHeight.toPx()
+            val trackTop = (size.height - trackHeightPx) / 2f
+            val trackCorner = CornerRadius(trackHeightPx / 2f)
             drawRoundRect(
-                color = if (enabled) colors.neumorphicCavity else colors.textSecondary.copy(alpha = 0.35f),
+                color = if (enabled) colors.surfaceSunken else colors.textSecondary.copy(alpha = 0.35f),
                 topLeft = Offset(0f, trackTop),
-                size = Size(size.width, trackHeight),
+                size = Size(size.width, trackHeightPx),
                 cornerRadius = trackCorner
             )
             val filledWidth = size.width * fraction
@@ -743,7 +775,7 @@ fun AuraFilledSlider(
                 drawRoundRect(
                     color = if (enabled) colors.accent else colors.textSecondary,
                     topLeft = Offset(0f, trackTop),
-                    size = Size(filledWidth, trackHeight),
+                    size = Size(filledWidth, trackHeightPx),
                     cornerRadius = trackCorner
                 )
             }
