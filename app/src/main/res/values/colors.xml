@@ -1,7 +1,7 @@
 <resources>
     <color name="surface_base">#080B10</color>
     <color name="surface_elevated">#171E27</color>
-    <color name="accent_active">#00E5CC</color>
+    <color name="accent_active">#3DA5FF</color>
     <color name="text_primary">#EAF1F8</color>
     <color name="text_secondary">#8CA0B4</color>
 </resources>
