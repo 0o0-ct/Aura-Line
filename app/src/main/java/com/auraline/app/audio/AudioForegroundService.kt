@@ -26,6 +26,7 @@ import com.auraline.app.ui.MainActivity
 class AudioForegroundService : Service() {
 
     private var sessionReceiver: AudioEffectSessionReceiver? = null
+    private var bootStarted = false
 
     override fun onCreate() {
         super.onCreate()
@@ -69,13 +70,27 @@ class AudioForegroundService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        if (intent?.action == ACTION_BOOT_START) bootStarted = true
         return try {
             startInForeground()
+            if (bootStarted) {
+                BootStartup.recordResult(applicationContext, "servicio en primer plano (specialUse)")
+                android.util.Log.i(
+                    "AuraLineBoot",
+                    "Servicio de arranque en primer plano con tipo specialUse"
+                )
+            }
             START_STICKY
         } catch (error: Throwable) {
             // Si no se consigue entrar en primer plano el sistema mata la app por timeout:
             // mejor cerrar el servicio nosotros mismos y dejar el motor activo en segundo plano.
             android.util.Log.e("AuraLine", "No se pudo entrar en primer plano: ${error.message}")
+            if (bootStarted) {
+                BootStartup.recordResult(
+                    applicationContext,
+                    "error al entrar en primer plano: ${error.javaClass.simpleName}"
+                )
+            }
             runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
             stopSelf(startId)
             START_NOT_STICKY
@@ -87,11 +102,12 @@ class AudioForegroundService : Service() {
     private fun startInForeground() {
         val notification = runCatching { buildNotification() }.getOrElse { minimalNotification() }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
+            val type = if (bootStarted) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            } else {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-            )
+            }
+            startForeground(NOTIFICATION_ID, notification, type)
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
@@ -159,9 +175,25 @@ class AudioForegroundService : Service() {
         private const val CHANNEL_ID = "auraline_engine"
         private const val NOTIFICATION_ID = 1001
         const val ACTION_STOP = "com.auraline.app.action.STOP_SERVICE"
+        const val ACTION_BOOT_START = "com.auraline.app.action.BOOT_START"
 
         fun start(context: Context) {
             val intent = Intent(context, AudioForegroundService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+
+        /**
+         * Arranque desde BOOT_COMPLETED. Android 15 no permite lanzar un servicio
+         * mediaPlayback desde ese receptor, así que el servicio entra en primer plano
+         * como specialUse (procesado continuo del audio de salida).
+         */
+        fun startAtBoot(context: Context) {
+            val intent = Intent(context, AudioForegroundService::class.java)
+                .setAction(ACTION_BOOT_START)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {
