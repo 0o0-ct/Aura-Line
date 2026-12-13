@@ -72,8 +72,11 @@ fun AuraLiveResponseView(
     val density = LocalDensity.current
     val animation = rememberAnimatedSpectrum(AuraLineSpectrum.responseLevels, spectrumEnabled)
     val rangeDb = state.gainRangeDb.coerceIn(6f, 36f)
-    val zoneColors = remember(colors.positive, colors.accent, colors.warning, colors.danger) {
-        listOf(colors.positive, colors.accent, colors.warning, colors.danger)
+    val zoneColors = remember(colors.a3, colors.a1, colors.a2, colors.a4) {
+        listOf(colors.a3, colors.a1, colors.a2, colors.a4)
+    }
+    val auraLineBrush = remember(colors.a1, colors.a2, colors.a3, colors.a4) {
+        Brush.horizontalGradient(listOf(colors.a1, colors.a2, colors.a3, colors.a4))
     }
     val dbTicks = remember(rangeDb) { floatArrayOf(rangeDb, rangeDb / 2f, 0f, -rangeDb / 2f, -rangeDb) }
     val dbLabels = remember(rangeDb) {
@@ -290,17 +293,22 @@ fun AuraLiveResponseView(
         }
         drawPath(path = positiveFill, brush = positiveBrush)
         drawPath(path = negativeFill, brush = negativeBrush)
-        val curveColor = if (state.bypass) colors.warning else colors.textPrimary
-        drawPath(path = curvePath, color = curveColor.copy(alpha = 0.20f), style = curveGlowStroke)
-        drawPath(path = curvePath, color = curveColor, style = curveStroke)
+        if (state.bypass) {
+            drawPath(path = curvePath, color = colors.warning.copy(alpha = 0.22f), style = curveGlowStroke)
+            drawPath(path = curvePath, color = colors.warning, style = curveStroke)
+        } else {
+            drawPath(path = curvePath, brush = auraLineBrush, alpha = 0.24f, style = curveGlowStroke)
+            drawPath(path = curvePath, brush = auraLineBrush, style = curveStroke)
+        }
 
         for (bandIndex in bands.indices) {
             val band = bands[bandIndex]
             if (!band.enabled) continue
             val x = xFor(band.frequencyHz)
             val y = yForDb(if (state.bypass) 0f else band.gainDb)
-            drawCircle(colors.neumorphicCavity, radius = 4.dp.toPx(), center = androidx.compose.ui.geometry.Offset(x, y))
-            drawCircle(curveColor, radius = 2.2.dp.toPx(), center = androidx.compose.ui.geometry.Offset(x, y))
+            val dotColor = if (state.bypass) colors.warning else colors.bandAccent(band.frequencyHz)
+            drawCircle(colors.surfaceSunken, radius = 4.2.dp.toPx(), center = androidx.compose.ui.geometry.Offset(x, y))
+            drawCircle(dotColor, radius = 2.4.dp.toPx(), center = androidx.compose.ui.geometry.Offset(x, y))
         }
 
         if (!animation.hasSignal.value) {
