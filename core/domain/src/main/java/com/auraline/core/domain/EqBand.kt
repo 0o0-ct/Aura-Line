@@ -270,11 +270,11 @@ data class CompressorParams(
 /** Cada etapa de la cadena se puede desactivar por separado. */
 data class ModuleState(
     val equalizer: Boolean = true,
-    val gate: Boolean = true,
-    val compressor: Boolean = true,
-    val limiter: Boolean = true,
-    val reverb: Boolean = true,
-    val width: Boolean = true,
+    val gate: Boolean = false,
+    val compressor: Boolean = false,
+    val limiter: Boolean = false,
+    val reverb: Boolean = false,
+    val width: Boolean = false,
     val bassEnhancement: Boolean = false,
     val subBass: Boolean = false,
     val bassMono: Boolean = true
@@ -320,8 +320,25 @@ data class EqualizerState(
     val outputLimiterCeilingDb: Float = 0f
 )
 
+/**
+ * Limitador manual (interruptor de la cadena) o protección acústica del dispositivo.
+ * No depende de Auto-Protección: son causas independientes.
+ */
 fun EqualizerState.isOutputLimiterEnabled(): Boolean =
     !bypass && (modules.limiter || outputLimiterCeilingDb < 0f)
+
+/**
+ * Auto-Protección: arma SIEMPRE el limitador de seguridad, haya o no realce positivo.
+ *
+ * Antes sólo se activaba cuando `preampDb` o la curva tenían ganancia positiva; con una
+ * curva plana o un Preamp a 0 el interruptor no cambiaba nada en el efecto. Ahora el
+ * estado es determinista: encendido = limitador armado en todas las cadenas.
+ */
+fun EqualizerState.isAutoProtectionEnabled(): Boolean = !bypass && autoPreamp
+
+/** Cualquier causa que deba armar el limitador en DynamicsProcessing y en el motor nativo. */
+fun EqualizerState.isLimiterEngaged(): Boolean =
+    isOutputLimiterEnabled() || isAutoProtectionEnabled()
 
 // ---------------------------------------------------------------------------
 // Rangos seguros: la UI y el repositorio usan SIEMPRE estas funciones. Así un
@@ -362,8 +379,8 @@ data class UserPreset(
 )
 
 data class AppTheme(
-    val paletteKey: String = "aura",
-    val accentColor: Int = 0xFF00E5CC.toInt(),
+    val paletteKey: String = "cuadruple_dinamico",
+    val accentColor: Int = 0xFF3DA5FF.toInt(),
     val isDark: Boolean = true,
     val followSystem: Boolean = true,
     val highContrast: Boolean = false
@@ -392,7 +409,13 @@ data class AppSettings(
      * 0 = salida predeterminada del sistema. Si el dispositivo ya no está conectado,
      * la preferencia se conserva y el motor usa el fallback del sistema.
      */
-    val selectedOutputDeviceId: Int = 0
+    val selectedOutputDeviceId: Int = 0,
+    /** Intensidad del cristal líquido (0 = Mate, 100 = Líquido). */
+    val glassIntensity: Int = 70,
+    /** Iluminación de fondo reactiva al espectro de audio. */
+    val reactiveBackdrop: Boolean = true,
+    /** Si el usuario completó el recorrido guiado inicial. */
+    val hasCompletedTour: Boolean = false
 )
 
 /**
