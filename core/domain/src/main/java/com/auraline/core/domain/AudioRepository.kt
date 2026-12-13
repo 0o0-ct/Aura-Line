@@ -1,5 +1,6 @@
 package com.auraline.core.domain
 
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 
 interface AudioRepository {
@@ -9,6 +10,12 @@ interface AudioRepository {
     val engineStatus: StateFlow<EngineStatus>
     val outputDevices: StateFlow<List<AudioOutputDevice>>
     val pendingDeviceKindPrompt: StateFlow<PendingDeviceKindPrompt?>
+
+    /**
+     * Avisos breves de comportamiento (por ejemplo, qué perfil de salida se ha guardado
+     * o cargado). La UI los muestra como snackbar para que el cambio sea perceptible.
+     */
+    val notices: SharedFlow<String>
 
     fun getState(): EqualizerState
     fun getSettings(): AppSettings
