@@ -616,6 +616,7 @@ private:
     std::atomic<float> compThresholdDb{-20.0f};
     std::atomic<float> compRatio{4.0f};
     std::atomic<float> compMakeupDb{0.0f};
+    std::atomic<float> compGainReductionDb{0.0f};
     float compAttack = 0.05f;
     float compRelease = 0.001f;
     float compEnvelope = 0.0f;
@@ -623,6 +624,8 @@ private:
     std::atomic<bool> gateEnabled{true};
     std::atomic<float> gateThresholdDb{-60.0f};
     std::atomic<float> gateRatio{2.0f};
+    float gateAttack = 0.05f;
+    float gateRelease = 0.005f;
     float gateEnvelope = 0.0f;
     float gateGain = 1.0f;
 
@@ -630,6 +633,13 @@ public:
     void init(float sampleRate) {
         compAttack = 1.0f - std::exp(-1.0f / (0.010f * sampleRate)); // 10ms
         compRelease = 1.0f - std::exp(-1.0f / (0.150f * sampleRate)); // 150ms
+        gateAttack = 1.0f - std::exp(-1.0f / (0.005f * sampleRate)); // 5ms
+        gateRelease = 1.0f - std::exp(-1.0f / (0.050f * sampleRate)); // 50ms
+        compGainReductionDb.store(0.0f, std::memory_order_relaxed);
+    }
+
+    float getGainReductionDb() const {
+        return compGainReductionDb.load(std::memory_order_relaxed);
     }
 
     void setCompressor(bool e, float thresh, float rat, float attackMs, float releaseMs, float makeup, float sampleRate) {
@@ -639,12 +649,18 @@ public:
         compMakeupDb.store(makeup, std::memory_order_relaxed);
         compAttack = 1.0f - std::exp(-1.0f / (std::max(0.001f, attackMs * 0.001f) * sampleRate));
         compRelease = 1.0f - std::exp(-1.0f / (std::max(0.010f, releaseMs * 0.001f) * sampleRate));
+        if (!e) {
+            compGainReductionDb.store(0.0f, std::memory_order_relaxed);
+        }
     }
 
-    void setGate(bool e, float thresh, float rat) {
+    void setGate(bool e, float thresh, float rat, float attackMs = 5.0f, float releaseMs = 50.0f, float sampleRate = 48000.0f) {
         gateEnabled.store(e, std::memory_order_relaxed);
         gateThresholdDb.store(thresh, std::memory_order_relaxed);
         gateRatio.store(std::max(1.0f, rat), std::memory_order_relaxed);
+        float fs = std::max(8000.0f, sampleRate);
+        gateAttack = 1.0f - std::exp(-1.0f / (std::max(0.001f, attackMs * 0.001f) * fs));
+        gateRelease = 1.0f - std::exp(-1.0f / (std::max(0.005f, releaseMs * 0.001f) * fs));
     }
 
     inline void process(float& l, float& r) {
@@ -654,12 +670,20 @@ public:
         if (gateEnabled.load(std::memory_order_relaxed)) {
             float threshLin = std::pow(10.0f, gateThresholdDb.load(std::memory_order_relaxed) / 20.0f);
             float targetGate = 1.0f;
-            if (peak < threshLin) {
-                targetGate = 0.0f; // Silence or attenuate
+            if (peak < threshLin && peak > 1e-7f) {
+                float dbUnder = 20.0f * std::log10(threshLin / peak);
+                float rat = gateRatio.load(std::memory_order_relaxed);
+                float attenuationDb = dbUnder * (rat - 1.0f);
+                targetGate = std::pow(10.0f, -attenuationDb / 20.0f);
+            } else if (peak <= 1e-7f) {
+                targetGate = 0.0f;
             }
-            gateGain += (targetGate - gateGain) * 0.05f;
+            float coeff = (targetGate > gateGain) ? gateAttack : gateRelease;
+            gateGain += (targetGate - gateGain) * coeff;
             l *= gateGain;
             r *= gateGain;
+        } else {
+            gateGain = 1.0f;
         }
 
         // Compressor
@@ -674,15 +698,19 @@ public:
             }
 
             float gain = 1.0f;
+            float dbReduction = 0.0f;
             if (compEnvelope > threshLin && threshLin > 1e-6f) {
                 float dbOver = 20.0f * std::log10(compEnvelope / threshLin);
                 float ratio = compRatio.load(std::memory_order_relaxed);
-                float dbReduction = dbOver * (1.0f - 1.0f / ratio);
+                dbReduction = dbOver * (1.0f - 1.0f / ratio);
                 gain = std::pow(10.0f, -dbReduction / 20.0f);
             }
 
+            compGainReductionDb.store(dbReduction, std::memory_order_relaxed);
             l = l * gain * makeupLin;
             r = r * gain * makeupLin;
+        } else {
+            compGainReductionDb.store(0.0f, std::memory_order_relaxed);
         }
     }
 };
@@ -935,6 +963,8 @@ static oboe::Result openOutputStreamAttemptLocked(int sampleRate, int32_t device
            ->setFormat(oboe::AudioFormat::Float)
            ->setChannelCount(2)
            ->setSampleRate(sampleRate)
+           ->setUsage(oboe::Usage::Media)
+           ->setContentType(oboe::ContentType::Music)
            ->setDataCallback(&g_audioCallback)
            ->setErrorCallback(&g_audioCallback);
 
@@ -1179,8 +1209,11 @@ Java_com_auraline_app_audio_NativeEngine_setNoiseGate(
         jobject /* this */,
         jboolean enabled,
         jfloat thresholdDb,
-        jfloat ratio) {
-    g_audioCallback.dynamics.setGate(enabled, thresholdDb, ratio);
+        jfloat ratio,
+        jfloat attackMs,
+        jfloat releaseMs) {
+    float fs = g_audioCallback.sampleRate.load(std::memory_order_relaxed);
+    g_audioCallback.dynamics.setGate(enabled, thresholdDb, ratio, attackMs, releaseMs, fs);
 }
 
 JNIEXPORT void JNICALL
@@ -1250,15 +1283,19 @@ Java_com_auraline_app_audio_NativeEngine_getTelemetry(
     jsize len = env->GetArrayLength(outTelemetry);
     if (len < 6) return;
 
-    jfloat tele[6];
+    jfloat tele[7];
     tele[0] = g_audioCallback.meterRmsL.load(std::memory_order_relaxed);
     tele[1] = g_audioCallback.meterRmsR.load(std::memory_order_relaxed);
     tele[2] = g_audioCallback.meterPeakL.load(std::memory_order_relaxed);
     tele[3] = g_audioCallback.meterPeakR.load(std::memory_order_relaxed);
     tele[4] = (float)g_audioCallback.clippingCount.load(std::memory_order_relaxed);
     tele[5] = (float)g_audioCallback.processedBlocks.load(std::memory_order_relaxed);
+    tele[6] = g_audioCallback.isBypass.load(std::memory_order_relaxed)
+        ? 0.0f
+        : g_audioCallback.dynamics.getGainReductionDb();
 
-    env->SetFloatArrayRegion(outTelemetry, 0, 6, tele);
+    jsize copyLen = (len >= 7) ? 7 : 6;
+    env->SetFloatArrayRegion(outTelemetry, 0, copyLen, tele);
 }
 
 } // extern "C"
