@@ -317,7 +317,7 @@ object NativeEngineBridge {
         val midQ = (mid / (high - low)).coerceIn(0.1f, 20f)
         return listOf(
             ToneParametricBand("sub", "Subgraves", state.tone.subCutoffHz, state.tone.subDb, 0.707f, "LOW_SHELF"),
-            ToneParametricBand("bass", "Graves", low, state.tone.bassDb, 0.707f, "LOW_SHELF"),
+            ToneParametricBand("bass", "Graves", low, state.tone.bassDb, 1f, "PEAKING"),
             ToneParametricBand("mid", "Medios", mid, state.tone.midDb, midQ, "PEAKING"),
             ToneParametricBand("treble", "Agudos", high, state.tone.trebleDb, 0.707f, "HIGH_SHELF")
         )
