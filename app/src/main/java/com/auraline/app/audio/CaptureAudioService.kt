@@ -15,6 +15,7 @@ import android.media.projection.MediaProjectionManager
 import android.media.projection.MediaProjectionConfig
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.auraline.app.R
 import com.auraline.app.di.AuraLineModule
@@ -50,14 +51,21 @@ class CaptureAudioService : Service() {
         }
 
         val notification = buildNotification("Modo captura activo")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "No se pudo iniciar el servicio de captura en primer plano", t)
+            setCaptureModeSetting(false)
+            stopSelf()
+            return START_NOT_STICKY
         }
 
         val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, android.app.Activity.RESULT_CANCELED)
@@ -82,6 +90,7 @@ class CaptureAudioService : Service() {
             }
             startCapture()
         } else {
+            setCaptureModeSetting(false)
             stopSelf()
         }
         return START_NOT_STICKY
@@ -89,68 +98,82 @@ class CaptureAudioService : Service() {
 
     private fun startCapture() {
         if (running) return
-        val projection = mediaProjection ?: return
-
-        val sampleRate = 48000
-        val channelMaskIn = AudioFormat.CHANNEL_IN_STEREO
-        val channelMaskOut = AudioFormat.CHANNEL_OUT_STEREO
-        val encoding = AudioFormat.ENCODING_PCM_16BIT
-
-        val minBuf = AudioRecord.getMinBufferSize(sampleRate, channelMaskIn, encoding)
-        val bufferSize = (minBuf * 2).coerceAtLeast(4096)
-
-        val captureConfig = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            android.media.AudioPlaybackCaptureConfiguration.Builder(projection)
-                .addMatchingUsage(android.media.AudioAttributes.USAGE_MEDIA)
-                .addMatchingUsage(android.media.AudioAttributes.USAGE_GAME)
-                .addMatchingUsage(android.media.AudioAttributes.USAGE_UNKNOWN)
-                .excludeUid(android.os.Process.myUid())
-                .build()
-        } else {
-            null
+        val projection = mediaProjection ?: run {
+            setCaptureModeSetting(false)
+            stopSelf()
+            return
         }
 
-        val recordBuilder = AudioRecord.Builder()
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setEncoding(encoding)
-                    .setSampleRate(sampleRate)
-                    .setChannelMask(channelMaskIn)
+        try {
+            val sampleRate = 48000
+            val channelMaskIn = AudioFormat.CHANNEL_IN_STEREO
+            val encoding = AudioFormat.ENCODING_PCM_16BIT
+
+            val minBuf = AudioRecord.getMinBufferSize(sampleRate, channelMaskIn, encoding)
+            val bufferSize = (minBuf * 2).coerceAtLeast(4096)
+
+            val captureConfig = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                android.media.AudioPlaybackCaptureConfiguration.Builder(projection)
+                    .addMatchingUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                    .addMatchingUsage(android.media.AudioAttributes.USAGE_GAME)
+                    .addMatchingUsage(android.media.AudioAttributes.USAGE_UNKNOWN)
+                    .excludeUid(android.os.Process.myUid())
                     .build()
-            )
-            .setBufferSizeInBytes(bufferSize)
-
-        if (captureConfig != null) {
-            recordBuilder.setAudioPlaybackCaptureConfig(captureConfig)
-        }
-
-        val rec = recordBuilder.build()
-
-        val repo = AuraLineModule.repository(this)
-        NativeEngineBridge.initialize(this)
-        NativeEngine.init(sampleRate)
-        NativeEngineBridge.setOutputDevice(repo.getSettings().selectedOutputDeviceId)
-        NativeEngineBridge.syncState(repo.getState().copy(motorEnabled = true, bypass = false))
-        NativeEngineBridge.setGeneratorMode(GeneratorMode.OFF)
-
-        audioRecord = rec
-        rec.startRecording()
-
-        running = true
-        worker = Thread {
-            val shortBuf = ShortArray(bufferSize / 2)
-            val floatBuf = FloatArray(shortBuf.size)
-            while (running) {
-                val read = rec.read(shortBuf, 0, shortBuf.size)
-                if (read > 0) {
-                    for (i in 0 until read) {
-                        floatBuf[i] = shortBuf[i] / 32768f
-                    }
-                    // writeInputPcm espera muestras intercaladas (L,R,L,R...), no frames.
-                    NativeEngine.writeInputPcm(floatBuf, 0, read)
-                }
+            } else {
+                null
             }
-        }.apply { name = "auraline-capture"; start() }
+
+            val recordBuilder = AudioRecord.Builder()
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(encoding)
+                        .setSampleRate(sampleRate)
+                        .setChannelMask(channelMaskIn)
+                        .build()
+                )
+                .setBufferSizeInBytes(bufferSize)
+
+            if (captureConfig != null) {
+                recordBuilder.setAudioPlaybackCaptureConfig(captureConfig)
+            }
+
+            val rec = recordBuilder.build()
+            if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                runCatching { rec.release() }
+                error("AudioRecord no pudo inicializarse para la captura")
+            }
+
+            val repo = AuraLineModule.repository(this)
+            NativeEngineBridge.initialize(this)
+            NativeEngineBridge.ensureRunning(sampleRate)
+            NativeEngineBridge.setOutputDevice(repo.getSettings().selectedOutputDeviceId)
+            NativeEngineBridge.syncState(repo.getState().copy(motorEnabled = true, bypass = false))
+            NativeEngineBridge.setGeneratorMode(GeneratorMode.OFF)
+
+            audioRecord = rec
+            rec.startRecording()
+
+            running = true
+            worker = Thread {
+                val shortBuf = ShortArray(bufferSize / 2)
+                val floatBuf = FloatArray(shortBuf.size)
+                while (running) {
+                    val read = rec.read(shortBuf, 0, shortBuf.size)
+                    if (read > 0) {
+                        for (i in 0 until read) {
+                            floatBuf[i] = shortBuf[i] / 32768f
+                        }
+                        // writeInputPcm espera muestras intercaladas (L,R,L,R...), no frames.
+                        NativeEngine.writeInputPcm(floatBuf, 0, read)
+                    }
+                }
+            }.apply { name = "auraline-capture"; start() }
+        } catch (t: Throwable) {
+            Log.e(TAG, "No se pudo iniciar el modo captura", t)
+            setCaptureModeSetting(false)
+            stopCapture()
+            stopSelf()
+        }
     }
 
     private fun stopCapture() {
@@ -165,6 +188,19 @@ class CaptureAudioService : Service() {
         NativeEngineBridge.syncState(
             AuraLineModule.repository(this).getState().copy(motorEnabled = false)
         )
+        // El interruptor de Ajustes debe reflejar el estado real del servicio: si la
+        // captura termina por la notificación, el sistema o un error, se apaga solo.
+        setCaptureModeSetting(false)
+    }
+
+    private fun setCaptureModeSetting(enabled: Boolean) {
+        runCatching {
+            val repository = AuraLineModule.repository(this)
+            val settings = repository.getSettings()
+            if (settings.captureMode != enabled) {
+                repository.saveSettings(settings.copy(captureMode = enabled))
+            }
+        }
     }
 
     override fun onDestroy() {
@@ -200,6 +236,7 @@ class CaptureAudioService : Service() {
     }
 
     companion object {
+        private const val TAG = "AuraLineCapture"
         const val CHANNEL_ID = "auraline_capture"
         const val NOTIFICATION_ID = 42
         const val EXTRA_RESULT_CODE = "resultCode"
