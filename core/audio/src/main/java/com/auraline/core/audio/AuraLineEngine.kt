@@ -26,7 +26,8 @@ import com.auraline.core.domain.FrequencyResponse
 import com.auraline.core.domain.OboeOutputStatus
 import com.auraline.core.domain.OutputRouteSource
 import com.auraline.core.domain.generateEqualizerBands
-import com.auraline.core.domain.isOutputLimiterEnabled
+import com.auraline.core.domain.isAutoProtectionEnabled
+import com.auraline.core.domain.isLimiterEngaged
 import com.auraline.core.domain.resolvePriorityOutputDevice
 import com.auraline.core.domain.resolveSelectedOutputDevice
 import com.auraline.core.domain.requiresBluetoothHeadroom
@@ -35,6 +36,7 @@ import com.auraline.core.domain.stableOutputDeviceKey
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.UUID
 import java.util.concurrent.Executors
 import kotlin.math.abs
 
@@ -83,8 +85,32 @@ object AuraLineEngine {
     private var processing: DynamicsProcessing? = null
     private var fallbackEq: Equalizer? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
-    private var reverb: EnvironmentalReverb? = null
+    private var reverb: AudioEffect? = null
     private var virtualizer: Virtualizer? = null
+
+    // Insert Environmental Reverb (el ctor SDK suele crear variante auxiliar silenciosa).
+    // Patrón probado: crear impl INSERT por reflection y configurar con setParameter(int[],short[]).
+    private val insertReverbCtor: java.lang.reflect.Constructor<*>? by lazy {
+        runCatching {
+            AudioEffect::class.java.getDeclaredConstructor(
+                UUID::class.java,
+                UUID::class.java,
+                Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType
+            ).apply { isAccessible = true }
+        }.onFailure { Log.w(TAG, "Insert-reverb ctor no disponible: ${it.message}") }.getOrNull()
+    }
+    private val setParamArr: java.lang.reflect.Method? by lazy {
+        runCatching {
+            AudioEffect::class.java.getDeclaredMethod(
+                "setParameter",
+                IntArray::class.java,
+                ShortArray::class.java
+            ).apply { isAccessible = true }
+        }.onFailure { Log.w(TAG, "setParameter(int[],short[]) no disponible: ${it.message}") }.getOrNull()
+    }
+    private val insertEnvReverbUuid: UUID = UUID.fromString("c7a511a0-a3bb-11df-860e-0002a5d5c51b")
+    private val effectTypeNullUuid: UUID = UUID.fromString("ec7178ec-e5e1-4432-a3f4-4657e6795210")
 
     /**
      * Cuando hay una cadena por sesión controlando un reproductor, la cadena global se
@@ -107,7 +133,7 @@ object AuraLineEngine {
         var preEqBandCount: Int = 0,
         var fallbackEq: Equalizer? = null,
         var loudnessEnhancer: LoudnessEnhancer? = null,
-        var reverb: EnvironmentalReverb? = null,
+        var reverb: AudioEffect? = null,
         var virtualizer: Virtualizer? = null,
         var hasControl: Boolean = false,
         var errorMessage: String? = null
@@ -157,6 +183,11 @@ object AuraLineEngine {
     private val DEBUG_LOG_BANDS = false
     private var processingBandCount = 0
     private var lastAppliedState: EqualizerState? = null
+    private var lastLimiterActive: Boolean? = null
+    private var lastLimiterLog: String? = null
+    private var lastLimiterReadbackKey: String? = null
+    private var lastLimiterReadbackAtMs = 0L
+    private var lastLimiterReadbacks: List<LimiterReadback> = emptyList()
     private var lastComputedEqGrid: ComputedEqGrid? = null
     private val appliedEqGrids = HashMap<Int, AppliedEqGrid>()
     private val scheduled = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -571,9 +602,7 @@ object AuraLineEngine {
         // Reverb en sesión del reproductor
         if (reverbActive) {
             if (node.reverb == null) {
-                node.reverb = runCatching { EnvironmentalReverb(EFFECT_PRIORITY, sessionId).also { attachWatchdog(it, node) } }
-                    .onFailure { Log.w(TAG, "Reverb en sesión $sessionId no disponible: ${it.message}") }
-                    .getOrNull()
+                node.reverb = createReverbEffect(sessionId, node)
             }
             node.reverb?.let { rev ->
                 applyReverbParams(rev, state.reverb)
@@ -599,7 +628,8 @@ object AuraLineEngine {
     ): CreatedDynamicsProcessing {
         var lastFailure: Throwable? = null
         val sampleRateHz = outputSampleRateHz()
-        val preEqEnabled = !state.bypass && (state.modules.equalizer || hasToneProcessing(state))
+        val preEqEnabled = !state.bypass &&
+            (state.modules.equalizer || hasToneProcessing(state) || hasAuxFilterProcessing(state))
 
         for (bandCount in PRE_EQ_BAND_COUNT_CANDIDATES) {
             var effect: DynamicsProcessing? = null
@@ -621,9 +651,14 @@ object AuraLineEngine {
                 }
 
                 val limiterCeiling = limiterCeilingDb(state, _status.value.route.requiresBluetoothHeadroom())
+                val initialLimiterEnabled = state.isLimiterEngaged()
+                // El primer argumento es `inUse` (la etapa existe en la configuración) y el
+                // segundo `enabled`. Antes se pasaba (activo, true): la etapa se incluía o no,
+                // pero su flag `enabled` quedaba siempre en true y la lectura de vuelta mentía.
                 val limiter = DynamicsProcessing.Limiter(
-                    state.modules.limiter && !state.bypass,
-                    true, 0, 1f, 80f, 50f, limiterCeiling, 0f
+                    true,
+                    initialLimiterEnabled,
+                    0, 1f, 80f, 50f, limiterCeiling, 0f
                 )
 
                 val config = DynamicsProcessing.Config.Builder(
@@ -707,6 +742,9 @@ object AuraLineEngine {
         }.onFailure { Log.w(TAG, "No se pudo observar el estado enabled del efecto: ${it.message}") }
     }
 
+    private fun isReverbEffect(effect: AudioEffect, sessionNode: SessionNode?): Boolean =
+        if (sessionNode != null) effect === sessionNode.reverb else effect === reverb
+
     private fun shouldEnableEffect(effect: AudioEffect, state: EqualizerState, sessionNode: SessionNode?): Boolean {
         if (!state.motorEnabled || (sessionNode == null && globalSuppressed)) return false
         return when (effect) {
@@ -714,7 +752,7 @@ object AuraLineEngine {
             is Virtualizer -> !state.bypass && state.effectsEnabled && state.modules.width && state.stereo.expansion > 1f
             is LoudnessEnhancer -> !state.bypass
             is DynamicsProcessing, is Equalizer -> true
-            else -> false
+            else -> isReverbEffect(effect, sessionNode) && !state.bypass && state.effectsEnabled && state.modules.reverb
         }
     }
 
@@ -746,7 +784,7 @@ object AuraLineEngine {
             is LoudnessEnhancer -> (sessionNode?.fallbackEq ?: fallbackEq)?.let { applyLegacyInputGain(it, state, effect) }
             is EnvironmentalReverb -> applyReverbParams(effect, state.reverb)
             is Virtualizer -> effect.setStrength(((state.stereo.expansion - 1f) * 1000f).toInt().coerceIn(0, 1000).toShort())
-            else -> Unit
+            else -> if (isReverbEffect(effect, sessionNode)) applyReverbParams(effect, state.reverb)
         }
     }
 
@@ -830,10 +868,8 @@ object AuraLineEngine {
             FrequencyResponse.bandCutoffsForCenters(visibleFrequencies.toList())
         )
 
-        // El headroom se calcula sobre la misma curva muestreada que recibe PreEq.
-        val peakBand = grid.maxOfOrNull { it.gainDb.coerceAtLeast(0f) } ?: 0f
-
-        val preEqEnabled = !state.bypass && (state.modules.equalizer || hasToneProcessing(state))
+        val preEqEnabled = !state.bypass &&
+            (state.modules.equalizer || hasToneProcessing(state) || hasAuxFilterProcessing(state))
         val previousGrid = appliedEqGrids[sessionId]
         val forceFullEqUpdate = previousGrid == null ||
             previousGrid.sampleRateHz != sampleRateHz ||
@@ -864,9 +900,10 @@ object AuraLineEngine {
         }
 
         val isBluetooth = _status.value.route.requiresBluetoothHeadroom()
-        val headroom = headroomDb(state, peakBand, isBluetooth, sampleRateHz)
         val balance = if (state.bypass) 0f else state.stereo.balance / 100f
-        val preamp = if (state.bypass) 0f else (state.preampDb - headroom).coerceIn(-60f, 36f)
+        // La única ganancia global es el Preamp manual. Los realces de banda no
+        // se compensan bajando todo el espectro; el limitador controla los picos.
+        val preamp = if (state.bypass) 0f else state.preampDb.coerceIn(-60f, 36f)
         val leftGain = preamp + if (balance > 0f) -balance * 12f else 0f
         val rightGain = preamp + if (balance < 0f) balance * 12f else 0f
         dp.setInputGainbyChannel(0, leftGain)
@@ -891,10 +928,20 @@ object AuraLineEngine {
             }
 
             val limiterCeiling = limiterCeilingDb(state, isBluetooth)
+            val limiterActive = state.isLimiterEngaged()
+            if (lastLimiterActive != limiterActive) {
+                lastLimiterActive = limiterActive
+                Log.i(
+                    TAG,
+                    "Limitador ${if (limiterActive) "ARMADO" else "LIBERADO"} " +
+                        "(autoProtección=${state.autoPreamp}, manual=${state.modules.limiter}, " +
+                        "techo=${"%.1f".format(limiterCeiling)} dBFS, hilo=sesión $sessionId)"
+                )
+            }
             dp.setLimiterAllChannelsTo(
                 DynamicsProcessing.Limiter(
-                    state.isOutputLimiterEnabled(),
                     true,
+                    limiterActive,
                     0,
                     1.0f,
                     80.0f,
@@ -987,6 +1034,12 @@ object AuraLineEngine {
         state.tone.subDb != 0f || state.tone.bassDb != 0f || state.tone.midDb != 0f ||
             state.tone.trebleDb != 0f || state.tone.bands.any { it.enabled && it.gainDb != 0f }
 
+    /** HPF, LPF y estanterías son independientes del interruptor del EQ de 25 bandas. */
+    private fun hasAuxFilterProcessing(state: EqualizerState): Boolean =
+        state.filters.hpfEnabled || state.filters.lpfEnabled ||
+            (state.filters.lowShelfEnabled && abs(state.filters.lowShelfGainDb) >= 0.05f) ||
+            (state.filters.highShelfEnabled && abs(state.filters.highShelfGainDb) >= 0.05f)
+
     private fun getOrCreateGlobalLoudnessEnhancer(): LoudnessEnhancer? {
         loudnessEnhancer?.let { return it }
         return runCatching { LoudnessEnhancer(GLOBAL_SESSION).also { attachWatchdog(it) } }
@@ -1000,20 +1053,17 @@ object AuraLineEngine {
             .onFailure { Log.w(TAG, "LoudnessEnhancer sesión ${node.sessionId}: ${it.message}") }
             .getOrNull()
 
-    /** Aplica el preamp/headroom una vez, separado de los niveles del Equalizer por banda. */
-    private fun applyLegacyInputGain(eq: Equalizer, state: EqualizerState, enhancer: LoudnessEnhancer) {
-        val deviceBands = runCatching { eq.numberOfBands.toInt() }.getOrDefault(0)
-        val frequencies = bandFrequencies(state, state.numBands.coerceIn(20, 25))
-        val gains = bandGains(state, state.numBands.coerceIn(20, 25))
-        var peakBoostDb = 0f
-        for (band in 0 until deviceBands) {
-            val centerHz = runCatching { eq.getCenterFreq(band.toShort()) / 1000f }.getOrNull() ?: continue
-            val nearest = frequencies.indices.minByOrNull { abs(frequencies[it] - centerHz) }
-            val base = nearest?.let { gains[it] } ?: 0f
-            peakBoostDb = maxOf(peakBoostDb, regionGainForLegacyEq(state, base, centerHz).coerceAtLeast(0f))
-        }
-        val headroom = headroomDb(state, peakBoostDb, _status.value.route.requiresBluetoothHeadroom())
-        val gainDb = if (state.bypass) 0f else (state.preampDb - headroom).coerceIn(-60f, 36f)
+    /** Aplica el preamp manual una vez, separado de los niveles del Equalizer por banda. */
+    private fun applyLegacyInputGain(
+        @Suppress("UNUSED_PARAMETER") eq: Equalizer,
+        state: EqualizerState,
+        enhancer: LoudnessEnhancer
+    ) {
+        // El Equalizer de respaldo no tiene limitador. Con Auto-Protección encendida se
+        // impide que el Preamp manual sume ganancia positiva; es la única protección
+        // posible en esa ruta y evita que el interruptor quede sin efecto en el fallback.
+        val maxGainDb = if (state.isAutoProtectionEnabled()) 0f else 36f
+        val gainDb = if (state.bypass) 0f else state.preampDb.coerceIn(-60f, maxGainDb)
         runCatching {
             enhancer.setTargetGain((gainDb * 100f).toInt())
             enhancer.enabled = !state.bypass && state.motorEnabled
@@ -1046,6 +1096,27 @@ object AuraLineEngine {
         }
     }
 
+    private fun createReverbEffect(sessionId: Int, node: SessionNode? = null): AudioEffect? {
+        // Preferir INSERT reverb (el ctor SDK puede devolver auxiliar silenciosa en sesión global).
+        val insert = runCatching {
+            val ctor = insertReverbCtor ?: return@runCatching null
+            val fx = ctor.newInstance(effectTypeNullUuid, insertEnvReverbUuid, EFFECT_PRIORITY, sessionId) as AudioEffect
+            if (node != null) attachWatchdog(fx, node) else attachWatchdog(fx)
+            fx
+        }.onFailure {
+            Log.w(TAG, "INSERT reverb no disponible en sesión $sessionId: ${it.message}")
+        }.getOrNull()
+        if (insert != null) return insert
+
+        return runCatching {
+            val fx = EnvironmentalReverb(EFFECT_PRIORITY, sessionId)
+            if (node != null) attachWatchdog(fx, node) else attachWatchdog(fx)
+            fx
+        }.onFailure {
+            Log.w(TAG, "EnvironmentalReverb no disponible en sesión $sessionId: ${it.message}")
+        }.getOrNull()
+    }
+
     private fun applyReverb(state: EqualizerState) {
         if (!state.effectsEnabled) {
             releaseEffect(reverb)
@@ -1053,29 +1124,53 @@ object AuraLineEngine {
             return
         }
         if (reverb == null) {
-            reverb = runCatching { EnvironmentalReverb(GLOBAL_SESSION, GLOBAL_SESSION).also { attachWatchdog(it) } }
-                .onFailure { Log.w(TAG, "Reverb no disponible: ${it.message}") }
-                .getOrNull()
+            reverb = createReverbEffect(GLOBAL_SESSION)
         }
         reverb?.let { effect ->
             applyReverbParams(effect, state.reverb)
         }
     }
 
-    private fun applyReverbParams(effect: EnvironmentalReverb, params: com.auraline.core.domain.ReverbParams) {
+    private fun applyReverbParams(effect: AudioEffect, params: com.auraline.core.domain.ReverbParams) {
         runCatching {
-            effect.roomLevel = (params.size * 2000f - 1000f).toInt().toShort()
-            effect.decayTime = (params.decay * 9000f).toInt().coerceIn(200, 10000)
-            effect.decayHFRatio = ((1f - params.damping) * 1000f).toInt().toShort()
-            // Reflexiones tempranas: es lo que hace distinguible una sala de otra.
-            effect.reflectionsLevel = ((params.predelayMix * 700f) - 350f).toInt().toShort()
-            effect.reflectionsDelay = (params.preDelay * 150f).toInt().coerceIn(0, 300)
-            effect.reverbDelay = (params.preDelay * 300f).toInt().coerceIn(0, 500)
-            effect.reverbLevel = (params.mix * 2000f).toInt().toShort()
-            effect.diffusion = (params.filter * 1000f).toInt().toShort()
-            effect.density = 1000
+            if (effect is EnvironmentalReverb) {
+                effect.roomLevel = (params.size * 2000f - 1000f).toInt().toShort()
+                effect.decayTime = (params.decay * 9000f).toInt().coerceIn(200, 10000)
+                effect.decayHFRatio = ((1f - params.damping) * 1000f).toInt().toShort()
+                effect.reflectionsLevel = ((params.predelayMix * 700f) - 350f).toInt().toShort()
+                effect.reflectionsDelay = (params.preDelay * 150f).toInt().coerceIn(0, 300)
+                effect.reverbDelay = (params.preDelay * 300f).toInt().coerceIn(0, 500)
+                effect.reverbLevel = (params.mix * 2000f).toInt().toShort()
+                effect.diffusion = (params.filter * 1000f).toInt().toShort()
+                effect.density = 1000
+                effect.enabled = true
+                return@runCatching
+            }
+
+            val m = setParamArr ?: run {
+                effect.enabled = true
+                return@runCatching
+            }
+            fun invoke(paramId: Int, value: ShortArray) {
+                runCatching { m.invoke(effect, intArrayOf(paramId), value) }
+            }
+            fun setS(paramId: Int, value: Short) = invoke(paramId, shortArrayOf(value))
+            fun setI(paramId: Int, value: Int) =
+                invoke(paramId, shortArrayOf((value and 0xFFFF).toShort(), ((value ushr 16) and 0xFFFF).toShort()))
+
+            // Mapeo de nuestros params (0..1 / ms) a parámetros EnvironmentalReverb (mB, ms, permille).
+            setS(EnvironmentalReverb.PARAM_ROOM_LEVEL, (params.size * 2000f - 1000f).toInt().coerceIn(-9000, 0).toShort())
+            setS(EnvironmentalReverb.PARAM_ROOM_HF_LEVEL, (-((1f - params.filter) * 4000f)).toInt().coerceIn(-9000, 0).toShort())
+            setI(EnvironmentalReverb.PARAM_DECAY_TIME, (params.decay * 9000f).toInt().coerceIn(100, 20000))
+            setS(EnvironmentalReverb.PARAM_DECAY_HF_RATIO, ((1f - params.damping) * 2000f).toInt().coerceIn(100, 2000).toShort())
+            setS(EnvironmentalReverb.PARAM_REFLECTIONS_LEVEL, ((params.predelayMix * 1000f) - 900f).toInt().coerceIn(-9000, 1000).toShort())
+            setI(EnvironmentalReverb.PARAM_REFLECTIONS_DELAY, (params.preDelay * 150f).toInt().coerceIn(0, 300))
+            setS(EnvironmentalReverb.PARAM_REVERB_LEVEL, (params.mix * 2000f - 1000f).toInt().coerceIn(-9000, 2000).toShort())
+            setI(EnvironmentalReverb.PARAM_REVERB_DELAY, (params.preDelay * 300f).toInt().coerceIn(0, 100))
+            setS(EnvironmentalReverb.PARAM_DIFFUSION, (params.filter * 1000f).toInt().coerceIn(0, 1000).toShort())
+            setS(EnvironmentalReverb.PARAM_DENSITY, 1000.toShort())
             effect.enabled = true
-        }
+        }.onFailure { Log.w(TAG, "No se pudo aplicar reverb: ${it.message}") }
     }
 
     private fun releaseChain() {
@@ -1173,6 +1268,26 @@ object AuraLineEngine {
         effectAlive(node.dynamicsProcessing) || effectAlive(node.fallbackEq) ||
             effectAlive(node.loudnessEnhancer) || effectAlive(node.reverb) || effectAlive(node.virtualizer)
 
+    private data class LimiterReadback(
+        val inUse: Boolean,
+        val enabled: Boolean,
+        val thresholdDb: Float,
+        val ratio: Float
+    )
+
+    /**
+     * Lee del efecto real el limitador del canal 0. `getLimiterByChannelIndex` consulta la
+     * configuración del efecto, así que un `true` aquí significa que DynamicsProcessing
+     * recibió y conserva el limitador habilitado con ese techo y ratio.
+     */
+    private fun readLimiter(effect: DynamicsProcessing?): LimiterReadback? {
+        if (effect == null) return null
+        return runCatching {
+            val limiter = effect.getLimiterByChannelIndex(0)
+            LimiterReadback(limiter.isInUse, limiter.isEnabled, limiter.threshold, limiter.ratio)
+        }.getOrNull()
+    }
+
     private fun publish() {
         val app = appContext
         val manager = app?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -1240,6 +1355,39 @@ object AuraLineEngine {
         val sessionDpActive = sessionMap.values.any { effectAlive(it.dynamicsProcessing) }
         val sessionEqActive = sessionMap.values.any { effectAlive(it.fallbackEq) }
 
+        // Lectura de vuelta del limitador REAL de cada cadena. No se deduce del estado:
+        // si el efecto no lo confirma, la UI lo muestra como no confirmado. Se cachea
+        // para no consultar el efecto en cada fotograma mientras se arrastra un fader.
+        val limiterKey = "${desired.isLimiterEngaged()}:${desired.compressor.limiterCeiling}:" +
+            "${desired.outputLimiterCeilingDb}:${sessionMap.size}"
+        val now = android.os.SystemClock.uptimeMillis()
+        val hasDpChain = processing != null || sessionMap.values.any { it.dynamicsProcessing != null }
+        // Si la cadena acaba de crearse, la lectura anterior (sin efecto) quedó vacía:
+        // se fuerza una lectura nueva para que el indicador no diga "sin confirmar".
+        val forceLimiterRead = lastLimiterReadbacks.isEmpty() && hasDpChain
+        if (forceLimiterRead || limiterKey != lastLimiterReadbackKey || now - lastLimiterReadbackAtMs >= 1_000L) {
+            val readbacks = buildList {
+                readLimiter(processing)?.let(::add)
+                sessionMap.values.forEach { node -> readLimiter(node.dynamicsProcessing)?.let(::add) }
+            }
+            lastLimiterReadbackKey = limiterKey
+            lastLimiterReadbackAtMs = now
+            lastLimiterReadbacks = readbacks
+        }
+        val limiterReadbacks = lastLimiterReadbacks
+        val limiterChains = limiterReadbacks.count { it.enabled }
+        val limiterActive = limiterChains > 0
+        val limiterReference = limiterReadbacks.firstOrNull { it.enabled } ?: limiterReadbacks.firstOrNull()
+        val limiterThresholdDb = limiterReference?.thresholdDb ?: 0f
+        val limiterRatio = limiterReference?.ratio ?: 1f
+        val limiterSnapshot = "activo=$limiterActive cadenas=$limiterChains " +
+            "techo=${"%.2f".format(limiterThresholdDb)} ratio=${"%.1f".format(limiterRatio)} " +
+            "enUso=${limiterReference?.inUse} lecturas=${limiterReadbacks.size}"
+        if (lastLimiterLog != limiterSnapshot) {
+            lastLimiterLog = limiterSnapshot
+            Log.i(TAG, "Limitador leído del efecto: $limiterSnapshot")
+        }
+
         val controlledSessionNodes = sessionMap.values.filter(::sessionHasActiveEffect)
         val hasControlledSession = controlledSessionNodes.isNotEmpty()
         val sessionDetected = sessionMap.isNotEmpty()
@@ -1265,21 +1413,36 @@ object AuraLineEngine {
             stages.add(
                 EffectStage(
                     "PreEQ",
-                    !desired.bypass && (desired.modules.equalizer || hasToneProcessing(desired)),
-                    if (desired.modules.equalizer) "${desired.numBands.coerceIn(20, 25)} bandas" else "Tono paramétrico"
+                    !desired.bypass && (
+                        desired.modules.equalizer || hasToneProcessing(desired) ||
+                            hasAuxFilterProcessing(desired)
+                        ),
+                    when {
+                        desired.modules.equalizer -> "${desired.numBands.coerceIn(20, 25)} bandas"
+                        hasAuxFilterProcessing(desired) -> "Tono + filtros"
+                        else -> "Tono paramétrico"
+                    }
                 )
             )
             stages.add(
                 EffectStage(
                     "Filtros auxiliares",
-                    desired.modules.equalizer && !desired.bypass &&
-                        (desired.filters.hpfEnabled || desired.filters.lpfEnabled ||
-                            desired.filters.lowShelfGainDb != 0f || desired.filters.highShelfGainDb != 0f),
+                    !desired.bypass && hasAuxFilterProcessing(desired),
                     "HPF ${if (desired.filters.hpfEnabled) "${desired.filters.hpfCutoffHz.toInt()} Hz" else "off"} · LPF ${if (desired.filters.lpfEnabled) "${desired.filters.lpfCutoffHz.toInt()} Hz" else "off"}"
                 )
             )
             stages.add(EffectStage("MBC", desired.modules.compressor && !desired.bypass, "3 bandas"))
-            stages.add(EffectStage("Limitador", desired.modules.limiter && !desired.bypass, "True-Peak Limiter"))
+            stages.add(
+                EffectStage(
+                    "Limitador",
+                    limiterActive,
+                    if (limiterActive) {
+                        "Techo ${"%.1f".format(limiterThresholdDb)} dBFS · ${"%.0f".format(limiterRatio)}:1 · $limiterChains cadena(s)"
+                    } else {
+                        "Sin limitador activo"
+                    }
+                )
+            )
         } else if (globalEqActive || sessionEqActive) {
             stages.add(EffectStage("Equalizer", true, "Modo compatibilidad"))
         } else if (effectCreated) {
@@ -1377,7 +1540,11 @@ object AuraLineEngine {
             sessionDetected = sessionDetected,
             playerIdentified = playerIdentified,
             processingConfirmed = processingConfirmed,
-            confirmationNote = confirmationNote
+            confirmationNote = confirmationNote,
+            limiterActive = limiterActive,
+            limiterThresholdDb = limiterThresholdDb,
+            limiterRatio = limiterRatio,
+            limiterChains = limiterChains
         )
     }
 
