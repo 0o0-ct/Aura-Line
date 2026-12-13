@@ -1,10 +1,15 @@
 package com.auraline.core.data
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.database.ContentObserver
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
 import android.provider.Settings
 import android.media.AudioManager
 import android.util.Log
@@ -55,6 +60,7 @@ import com.auraline.core.domain.clampThresholdDb
 import com.auraline.core.domain.clampToneDb
 import com.auraline.core.domain.clampTrebleCrossHz
 import com.auraline.core.domain.clampBassCrossHz
+import com.auraline.core.domain.isLimiterEngaged
 import com.auraline.core.domain.toneBoostMarginFor
 import com.auraline.core.domain.focusFor
 import com.auraline.core.domain.generateEqualizerBands
@@ -69,8 +75,11 @@ import com.auraline.core.domain.resolveActiveProfileDevice
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -108,7 +117,16 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
     private val _pendingDeviceKindPrompt = MutableStateFlow<PendingDeviceKindPrompt?>(null)
     override val pendingDeviceKindPrompt: StateFlow<PendingDeviceKindPrompt?> = _pendingDeviceKindPrompt.asStateFlow()
 
+    private val _notices = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    override val notices: SharedFlow<String> = _notices.asSharedFlow()
+
+    private fun notifyBehavior(message: String) {
+        Log.i(TAG, message)
+        _notices.tryEmit(message)
+    }
+
     private var currentProfileDeviceKey: String? = null
+    private var lastRuntimeLogKey: String? = null
 
     /**
      * Los botones físicos de volumen no tocan nuestro estado: hay que escuchar el ajuste
@@ -116,13 +134,23 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
      */
     private val volumeObserverThread = HandlerThread("AuraLineVolumeObserver").apply { start() }
     private val volumeObserverHandler = Handler(volumeObserverThread.looper)
-    private val volumeObserver = object : ContentObserver(volumeObserverHandler) {
-        private val syncVolumeTask = Runnable { syncVolumeFromSystem() }
+    private val syncVolumeTaskRunnable = Runnable { syncVolumeFromSystem() }
 
+    private val volumeObserver = object : ContentObserver(volumeObserverHandler) {
         override fun onChange(selfChange: Boolean) {
             super.onChange(selfChange)
-            volumeObserverHandler.removeCallbacks(syncVolumeTask)
-            volumeObserverHandler.postDelayed(syncVolumeTask, 35L)
+            volumeObserverHandler.removeCallbacks(syncVolumeTaskRunnable)
+            volumeObserverHandler.postDelayed(syncVolumeTaskRunnable, 35L)
+        }
+    }
+
+    private val volumeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            if (action == "android.media.VOLUME_CHANGED_ACTION" || action == "android.media.STREAM_MUTE_CHANGED_ACTION") {
+                volumeObserverHandler.removeCallbacks(syncVolumeTaskRunnable)
+                volumeObserverHandler.postDelayed(syncVolumeTaskRunnable, 35L)
+            }
         }
     }
 
@@ -145,6 +173,19 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
                 false,
                 volumeObserver
             )
+        }
+
+        runCatching {
+            val filter = IntentFilter().apply {
+                addAction("android.media.VOLUME_CHANGED_ACTION")
+                addAction("android.media.STREAM_MUTE_CHANGED_ACTION")
+            }
+            if (Build.VERSION.SDK_INT >= 33) {
+                appContext.registerReceiver(volumeReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                appContext.registerReceiver(volumeReceiver, filter)
+            }
         }
 
         scope.launch {
@@ -256,10 +297,21 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
             .putBoolean("high_contrast", settings.theme.highContrast)
             .putBoolean("capture_mode", settings.captureMode)
             .putInt("selected_output_device_id", settings.selectedOutputDeviceId)
+            .putInt("glass_intensity", settings.glassIntensity.coerceIn(0, 100))
+            .putBoolean("reactive_backdrop", settings.reactiveBackdrop)
+            .putBoolean("has_completed_tour", settings.hasCompletedTour)
             .apply()
         AuraLineEngine.setSelectedOutputDevice(settings.selectedOutputDeviceId)
         refreshOutputDevices()
-        if (!profilesWereEnabled && settings.profilesByOutput) currentProfileDeviceKey = null
+        val profilesJustEnabled = !profilesWereEnabled && settings.profilesByOutput
+        if (profilesJustEnabled) {
+            // Al reactivar los perfiles se vuelve a resolver la salida activa y se carga
+            // su curva guardada (updateActiveProfileDevice se encarga y avisa).
+            currentProfileDeviceKey = null
+        } else if (profilesWereEnabled && !settings.profilesByOutput) {
+            notifyBehavior("Perfiles por salida desactivados: una sola curva para todas las salidas.")
+            Log.i(TAG, "Perfiles por salida OFF: se conserva la curva actual como curva global")
+        }
         updateActiveProfileDevice(AuraLineEngine.status.value)
         applyRuntime(_state.value)
     }
@@ -272,6 +324,17 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
             outputExtraHeadroomDb = acousticProfile.extraHeadroomDb,
             outputLimiterCeilingDb = acousticProfile.limiterCeilingDb
         )
+        val runtimeKey = "$kind:${acousticProfile.limiterCeilingDb}:" +
+            "${state.autoPreamp}:${state.modules.limiter}:${effectiveState.isLimiterEngaged()}"
+        if (runtimeKey != lastRuntimeLogKey) {
+            lastRuntimeLogKey = runtimeKey
+            Log.i(
+                TAG,
+                "Runtime: kind=$kind limiterCeiling=${acousticProfile.limiterCeilingDb} " +
+                    "autoProtección=${state.autoPreamp} limitadorManual=${state.modules.limiter} " +
+                    "limitadorArmado=${effectiveState.isLimiterEngaged()}"
+            )
+        }
         _state.value = effectiveState
         AuraLineEngine.setState(effectiveState)
     }
@@ -349,14 +412,17 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
             usageProfile = p.getString("usage_profile", "") ?: "",
             language = p.getString("language", "system") ?: "system",
             theme = AppTheme(
-                paletteKey = p.getString("palette_key", "aura") ?: "aura",
-                accentColor = p.getInt("accent_color", 0xFF00E5CC.toInt()),
+                paletteKey = p.getString("palette_key", "cuadruple_dinamico") ?: "cuadruple_dinamico",
+                accentColor = p.getInt("accent_color", 0xFF3DA5FF.toInt()),
                 isDark = p.getBoolean("theme_dark", true),
                 followSystem = p.getBoolean("theme_follow", true),
                 highContrast = p.getBoolean("high_contrast", false)
             ),
             captureMode = p.getBoolean("capture_mode", false),
-            selectedOutputDeviceId = p.getInt("selected_output_device_id", 0)
+            selectedOutputDeviceId = p.getInt("selected_output_device_id", 0),
+            glassIntensity = p.getInt("glass_intensity", 70).coerceIn(0, 100),
+            reactiveBackdrop = p.getBoolean("reactive_backdrop", true),
+            hasCompletedTour = p.getBoolean("has_completed_tour", false)
         )
     }
 
@@ -437,7 +503,7 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
                 equalizer = p.getBoolean("module_eq", true),
                 gate = p.getBoolean("module_gate", true),
                 compressor = p.getBoolean("module_comp", true),
-                limiter = p.getBoolean("module_limiter", true),
+                limiter = p.getBoolean("module_limiter", false),
                 reverb = p.getBoolean("module_reverb", true),
                 width = p.getBoolean("module_width", true)
             ),
@@ -871,7 +937,9 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
             current.copy(
                 gainRangeDb = profile.gainRangeDb,
                 toneBoostMarginDb = profile.toneBoostMarginDb,
-                autoPreamp = profile.levelProtection,
+                // Auto-Protección es una decisión explícita del usuario en Ajustes.
+                // Aplicar un perfil de uso no debe apagarla ni encenderla por sorpresa.
+                autoPreamp = current.autoPreamp,
                 effectsEnabled = profile.effectsEnabled,
                 modules = profile.modules,
                 bands = clamped,
@@ -1036,37 +1104,66 @@ class AudioRepositoryImpl(context: Context) : AudioRepository {
         val previousKey = currentProfileDeviceKey
         if (nextKey == previousKey) return
 
-        if (_settings.value.profilesByOutput && previousKey != null) {
+        val profilesEnabled = _settings.value.profilesByOutput
+        val previousLabel = previousKey?.let(::deviceLabel)
+        if (profilesEnabled && previousKey != null) {
             saveDeviceProfile(previousKey, _state.value)
+            Log.i(TAG, "Perfil guardado para $previousLabel (curva anterior a la nueva salida)")
         }
         currentProfileDeviceKey = nextKey
-        if (_settings.value.profilesByOutput && nextKey != null) {
-            val device = _outputDevices.value.firstOrNull { it.stableKey == nextKey }
-            if (device?.isBuiltInSpeaker == true) {
-                val tunedKey = "device_tuned_$nextKey"
-                val existingProfile = deviceProfileStore.load(nextKey, _state.value)
-                if (_settings.value.profilesByOutput && !profilesPrefs.getBoolean(tunedKey, false)) {
-                    val baseState = existingProfile
-                        ?: deviceProfileStore.migrateLegacyRouteProfile(nextKey, device.route, _state.value)
-                        ?: _state.value
-                    val stateToRestore = if (existingProfile != null) existingProfile else {
-                        applyOutputAcousticTuning(
-                            baseState,
-                            OutputAcousticProfiles.forKind(OutputDeviceKind.PHONE_SPEAKER)
-                        )
-                    }
-                    profilesPrefs.edit().putBoolean(tunedKey, true).apply()
-                    saveState(stateToRestore)
-                } else {
-                    restoreDeviceProfile(nextKey)
-                }
-            } else {
-                restoreDeviceProfile(nextKey)
-            }
-        } else {
+        if (!profilesEnabled || nextKey == null) {
             applyRuntime(_state.value)
+            return
         }
+
+        val nextLabel = deviceLabel(nextKey)
+        val device = _outputDevices.value.firstOrNull { it.stableKey == nextKey }
+        val saved = deviceProfileStore.load(nextKey, _state.value)
+        if (saved != null) {
+            restoreDeviceProfile(nextKey)
+            notifyBehavior(
+                if (previousLabel != null) {
+                    "Curva guardada para $previousLabel. Perfil de $nextLabel aplicado."
+                } else {
+                    "Perfil de $nextLabel aplicado al iniciar."
+                }
+            )
+            Log.i(TAG, "Perfil cargado para $nextLabel (${saved.bands.count { abs(it.gainDb) > 0.05f }} bandas ajustadas)")
+            return
+        }
+
+        // Primera vez en esta salida: se adopta la curva actual como perfil inicial y,
+        // si el tipo es conocido, se aplica el punto de partida acústico de ese tipo.
+        val base = deviceProfileStore.migrateLegacyRouteProfile(
+            nextKey,
+            device?.route ?: AudioRoute.UNKNOWN,
+            _state.value
+        ) ?: _state.value
+        val initial = if (device?.isBuiltInSpeaker == true) {
+            applyOutputAcousticTuning(
+                base,
+                OutputAcousticProfiles.forKind(OutputDeviceKind.PHONE_SPEAKER)
+            )
+        } else {
+            val kind = kindForDevice(nextKey) ?: OutputDeviceKind.UNKNOWN
+            initialOutputAcousticTuning(base, kind, alreadyTuned = false) ?: base
+        }
+        deviceProfileStore.save(nextKey, initial)
+        profilesPrefs.edit().putBoolean("device_tuned_$nextKey", true).apply()
+        saveState(initial)
+        notifyBehavior(
+            if (previousLabel != null) {
+                "Curva guardada para $previousLabel. Primer perfil creado para $nextLabel."
+            } else {
+                "Primer perfil creado para $nextLabel con la curva actual."
+            }
+        )
+        Log.i(TAG, "Primer perfil creado para $nextLabel")
     }
+
+    private fun deviceLabel(deviceKey: String): String =
+        _outputDevices.value.firstOrNull { it.stableKey == deviceKey }?.displayName
+            ?: deviceKey.substringAfter(':').ifBlank { deviceKey }
 
     override fun setThemePalette(paletteKey: String, accentColor: Int) {
         val settings = _settings.value
