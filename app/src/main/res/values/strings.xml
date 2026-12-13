@@ -23,10 +23,10 @@
     <string name="eq_chain_title">Cadena de procesado</string>
     <string name="eq_chain_subtitle">Preamp → Ecualizador → Filtros → Protección</string>
     <string name="eq_preamp_section">Preamplificación de entrada</string>
-    <string name="eq_preamp_note">AutoPreamp activo: protege automáticamente contra recortes digitales y clipping.</string>
+    <string name="eq_preamp_note">Auto-Protección activa: el limitador controla los picos sin bajar el volumen general ni los faders.</string>
     <string name="eq_ab_note">Comparación A/B activa: escuchando la señal plana sin curvas.</string>
-    <string name="eq_auto_headroom">Protección de nivel (Auto-Headroom)</string>
-    <string name="eq_auto_headroom_desc">Atenúa preventivamente la ganancia para evitar clipping digital cuando realzas frecuencias</string>
+    <string name="eq_auto_headroom">Auto-Protección de picos</string>
+    <string name="eq_auto_headroom_desc">Activa el limitador cuando el Preamp o los realces pueden saturar. No atenúa el volumen general.</string>
     <string name="eq_limiter">Limitador True-Peak</string>
     <string name="eq_limiter_desc">Protección estricta contra sobrecargas inter-sample y distorsión en transitorios</string>
     <string name="eq_ceiling">Techo de seguridad (Ceiling)</string>
