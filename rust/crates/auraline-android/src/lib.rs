@@ -57,6 +57,14 @@ pub unsafe extern "C" fn auraline_engine_set_preamp_gain(engine: *mut AuraLineCo
     }
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn auraline_engine_get_comp_gr_db(engine: *const AuraLineCoreEngine) -> c_float {
+    if engine.is_null() {
+        return 0.0;
+    }
+    (*engine).telemetry.read_comp_gr_db()
+}
+
 // ============================================================================
 // JNI API Implementation for com.auraline.app.audio.NativeEngine
 // ============================================================================
