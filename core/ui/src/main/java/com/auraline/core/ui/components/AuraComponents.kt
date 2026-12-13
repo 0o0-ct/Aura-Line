@@ -1,5 +1,13 @@
 package com.auraline.core.ui.components
 
+import android.content.Context
+import android.os.Build
+import android.os.SystemClock
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.util.Log
 import android.graphics.Paint as AndroidPaint
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
@@ -54,7 +62,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
@@ -65,7 +72,6 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -213,34 +219,82 @@ fun Modifier.neumorphicConcave(
 /** Permite que Ajustes desactive la vibración de toda la app. */
 val LocalHapticsEnabled = androidx.compose.runtime.staticCompositionLocalOf { true }
 
+/**
+ * Vibración táctil directa y perceptible.
+ *
+ * Antes se llamaba a `View.performHapticFeedback(TEXT_HANDLE_MOVE)` y el Vibrator sólo se
+ * usaba si esa llamada lanzaba una excepción. Nunca lanza: Samsung convertía la petición en
+ * un efecto `SemHaptic mType=50065` de escala LOW (~115 ms) que el usuario no percibía.
+ * Ahora la app usa siempre el Vibrator con un efecto CLICK predefinido y, para la prueba
+ * explícita, una forma de onda de dos pulsos con amplitud máxima.
+ *
+ * Con `LocalHapticsEnabled = false` no se llama a este objeto desde la UI, así que apagar
+ * "Respuesta háptica" deja toda la app sin vibración.
+ */
+object AuraHaptics {
+    private const val TAG = "AuraHaptics"
+
+    enum class Style { CLICK, TEST }
+
+    fun vibrate(context: Context, style: Style = Style.CLICK): Boolean {
+        val vibrator = vibrator(context) ?: return false
+        if (!vibrator.hasVibrator()) {
+            Log.w(TAG, "El dispositivo no expone un vibrador")
+            return false
+        }
+        val effect = when {
+            style == Style.TEST -> {
+                // Dos pulsos fuertes: inequívocos incluso si la intensidad táctil es baja.
+                VibrationEffect.createWaveform(
+                    longArrayOf(0L, 25L, 70L, 35L),
+                    intArrayOf(0, 255, 0, 210),
+                    -1
+                )
+            }
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
+                VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK)
+            else -> VibrationEffect.createOneShot(22L, 255)
+        }
+        val ok = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val attributes = VibrationAttributes.Builder()
+                    .setUsage(VibrationAttributes.USAGE_TOUCH)
+                    .build()
+                vibrator.vibrate(effect, attributes)
+            } else {
+                vibrator.vibrate(effect)
+            }
+        }.onFailure { Log.w(TAG, "No se pudo vibrar (${style.name}): ${it.message}") }.isSuccess
+        if (style == Style.TEST) {
+            Log.i(TAG, "Prueba de vibración enviada (ok=$ok, vibrador=${vibrator.id})")
+        }
+        return ok
+    }
+
+    fun cancel(context: Context) {
+        runCatching { vibrator(context)?.cancel() }
+    }
+
+    private fun vibrator(context: Context): Vibrator? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            context.getSystemService(VibratorManager::class.java)?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+}
+
 @Composable
 fun hapticFeedback(): () -> Unit {
     val enabledState = rememberUpdatedState(LocalHapticsEnabled.current)
     val context = LocalContext.current
-    val feedback = LocalHapticFeedback.current
+    val lastMs = remember { java.util.concurrent.atomic.AtomicLong(0L) }
     return {
         if (enabledState.value) {
-            runCatching {
-                val vibrator = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-                    context.getSystemService(android.os.VibratorManager::class.java)?.defaultVibrator
-                } else {
-                    @Suppress("DEPRECATION")
-                    context.getSystemService(android.content.Context.VIBRATOR_SERVICE) as? android.os.Vibrator
-                }
-                if (vibrator != null && vibrator.hasVibrator()) {
-                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                        vibrator.vibrate(android.os.VibrationEffect.createPredefined(android.os.VibrationEffect.EFFECT_CLICK))
-                    } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                        vibrator.vibrate(android.os.VibrationEffect.createOneShot(15, android.os.VibrationEffect.DEFAULT_AMPLITUDE))
-                    } else {
-                        @Suppress("DEPRECATION")
-                        vibrator.vibrate(15)
-                    }
-                } else {
-                    feedback.performHapticFeedback(HapticFeedbackType.LongPress)
-                }
-            }.onFailure {
-                feedback.performHapticFeedback(HapticFeedbackType.LongPress)
+            val now = SystemClock.uptimeMillis()
+            if (now - lastMs.get() >= 45L) {
+                lastMs.set(now)
+                AuraHaptics.vibrate(context, AuraHaptics.Style.CLICK)
             }
         }
     }
@@ -254,7 +308,7 @@ fun hapticFeedback(): () -> Unit {
 @Composable
 fun AuraCard(
     modifier: Modifier = Modifier,
-    shapeRadius: Dp = 22.dp,
+    shapeRadius: Dp = 24.dp,
     /** Borde de acento para tarjetas de primer nivel (estado del motor, héroe). */
     borderColor: Color? = null,
     content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
@@ -262,28 +316,14 @@ fun AuraCard(
     val colors = AuraTheme.colors
     val shape = RoundedCornerShape(shapeRadius)
 
-    // Glassmorphism adaptado: más oscuro y con relieve convexo
-    val glassGradient = Brush.verticalGradient(
-        listOf(
-            colors.glassSurfaceStart,
-            colors.glassSurfaceEnd
-        )
-    )
-    // Simular el corte del cristal (10% opacity white on top)
-    val borderGradient = Brush.verticalGradient(
-        listOf(
-            Color(0x1AFFFFFF),
-            Color.Transparent,
-            Color(0x05FFFFFF)
-        )
-    )
-
     Column(
         modifier = modifier
-            .background(glassGradient, shape)
-            .then(
-                if (borderColor != null) Modifier.border(1.5.dp, borderColor, shape)
-                else Modifier.border(1.dp, borderGradient, shape)
+            .clip(shape)
+            .background(colors.surface, shape)
+            .border(
+                width = if (borderColor != null) 1.5.dp else 1.dp,
+                color = borderColor ?: colors.outline.copy(alpha = 0.55f),
+                shape = shape
             )
             .padding(16.dp),
         content = content
@@ -334,15 +374,9 @@ fun StatusPill(text: String, color: Color, modifier: Modifier = Modifier) {
     val colors = AuraTheme.colors
     Row(
         modifier = modifier
-            // Relieve hundido tipo Dynamic Island
-            .neumorphicConcave(
-                radius = 999.dp,
-                shadowColor = colors.neumorphicCavity,
-                highlightColor = Color(0x0AFFFFFF),
-                elevation = 2.dp
-            )
-            .background(colors.neumorphicCavity, pillShape)
-            // Estado del motor: TalkBack anuncia cambios de estado sin interrumpir.
+            .clip(pillShape)
+            .background(colors.surfaceElevated, pillShape)
+            .border(1.dp, color.copy(alpha = 0.40f), pillShape)
             .semantics(mergeDescendants = true) {
                 liveRegion = LiveRegionMode.Polite
             }
@@ -353,8 +387,6 @@ fun StatusPill(text: String, color: Color, modifier: Modifier = Modifier) {
         Box(
             modifier = Modifier
                 .size(7.dp)
-                // Efecto brillo/neón para el LED
-                .shadow(elevation = 4.dp, shape = CircleShape, ambientColor = color)
                 .background(color, CircleShape)
         )
         Text(
@@ -367,11 +399,6 @@ fun StatusPill(text: String, color: Color, modifier: Modifier = Modifier) {
     }
 }
 
-/**
- * Chip selector híbrido Neumorfismo + Glassmorphism:
- * En reposo: botón táctil extruido suave con doble sombra.
- * Seleccionado: cápsula de cristal translúcido con brillo de neón y borde especular Apple.
- */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SelectableChip(
@@ -385,31 +412,13 @@ fun SelectableChip(
 ) {
     val colors = AuraTheme.colors
     val accent = controlAccent()
+    val onAccent = com.auraline.core.ui.theme.readableOn(accent)
     val haptic = hapticFeedback()
     val shape = RoundedCornerShape(999.dp)
 
-    val backgroundBrush = if (selected) {
-        Brush.verticalGradient(
-            listOf(accent.copy(alpha = 0.55f), accent.copy(alpha = 0.25f))
-        )
-    } else {
-        Brush.verticalGradient(
-            listOf(colors.glassSurfaceStart, colors.glassSurfaceEnd)
-        )
-    }
-
-    val borderBrush = if (selected) {
-        Brush.verticalGradient(
-            listOf(accent, accent.copy(alpha = 0.5f))
-        )
-    } else {
-        Brush.verticalGradient(
-            listOf(Color(0x1AFFFFFF), Color.Transparent)
-        )
-    }
-
-    // Plano: sin brillos ni sombras neumórficas
-    val interactionModifier = Modifier
+    val containerColor = if (selected) accent else colors.surfaceElevated
+    val contentColor = if (selected) onAccent else colors.textPrimary
+    val borderColor = if (selected) accent else colors.outline.copy(alpha = 0.52f)
 
     val horizontalPadding = if (text.isEmpty()) 18.dp else 14.dp
     val verticalPadding = if (text.isEmpty()) 12.dp else 8.dp
@@ -423,14 +432,12 @@ fun SelectableChip(
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .then(interactionModifier)
-            .background(backgroundBrush, shape)
-            .border(1.5.dp, borderBrush, shape)
             .clip(shape)
+            .background(containerColor, shape)
+            .border(1.2.dp, borderColor, shape)
             .semantics {
                 role = Role.Button
                 stateDescription = chipStateDescription
-                // Chips sin texto (solo icono): descripción obligatoria para TalkBack.
                 if (text.isEmpty() && chipContentDescription != null) {
                     this.contentDescription = chipContentDescription
                 }
@@ -457,14 +464,14 @@ fun SelectableChip(
                 Icon(
                     imageVector = it,
                     contentDescription = text.ifEmpty { null },
-                    tint = if (selected) colors.textPrimary else colors.textSecondary,
+                    tint = contentColor,
                     modifier = Modifier.size(iconSize)
                 )
             }
             if (text.isNotEmpty()) {
                 Text(
                     text = text,
-                    color = if (selected) colors.textPrimary else colors.textSecondary,
+                    color = contentColor,
                     fontSize = 12.sp,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                     maxLines = 1
@@ -1215,7 +1222,7 @@ fun ResponseCurve(
     val axisTop = with(density) { 10.dp.toPx() }
     val axisBottom = with(density) { 22.dp.toPx() }
     val labelSize = with(density) { 11.sp.toPx() }
-    val labelTypeface = remember(context) { context.resources.getFont(R.font.dotgothic16) }
+    val labelTypeface = android.graphics.Typeface.MONOSPACE
     val labelPaint = remember(labelTypeface) {
         AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply { typeface = labelTypeface }
     }
@@ -1227,6 +1234,9 @@ fun ResponseCurve(
             startY = axisTop,
             endY = with(density) { height.toPx() } - axisBottom
         )
+    }
+    val auraLineBrush = remember(colors.a1, colors.a2, colors.a3, colors.a4) {
+        Brush.horizontalGradient(listOf(colors.a1, colors.a2, colors.a3, colors.a4))
     }
     val responseGlowStroke = remember(density) { with(density) { Stroke(5.dp.toPx(), cap = StrokeCap.Round) } }
     val responseLineStroke = remember(density) { with(density) { Stroke(2.dp.toPx(), cap = StrokeCap.Round) } }
@@ -1278,16 +1288,9 @@ fun ResponseCurve(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(height)
-                .neumorphicConcave(
-                    radius = 18.dp,
-                    shadowColor = colors.neumorphicCavity,
-                    highlightColor = Color(0x0AFFFFFF),
-                    elevation = 6.dp
-                )
-                .background(
-                    Brush.verticalGradient(listOf(colors.neumorphicCavity, colors.background)),
-                    shape
-                )
+                .clip(shape)
+                .background(colors.surfaceSunken, shape)
+                .border(1.dp, colors.outline.copy(alpha = 0.5f), shape)
         ) {
             Canvas(
                 modifier = Modifier
@@ -1411,26 +1414,32 @@ fun ResponseCurve(
                         // 1. Relleno de la curva.
                         drawPath(path = responseFillPath, brush = responseFillBrush)
 
-                        // 2. Curva calculada.
-                        drawPath(path = responsePath, color = accent.copy(alpha = 0.32f), style = responseGlowStroke)
-                        drawPath(path = responsePath, color = accent, style = responseLineStroke)
+                        // 2. Curva calculada con línea Aura ciclante.
+                        if (state.bypass) {
+                            drawPath(path = responsePath, color = colors.warning.copy(alpha = 0.25f), style = responseGlowStroke)
+                            drawPath(path = responsePath, color = colors.warning, style = responseLineStroke)
+                        } else {
+                            drawPath(path = responsePath, brush = auraLineBrush, alpha = 0.30f, style = responseGlowStroke)
+                            drawPath(path = responsePath, brush = auraLineBrush, style = responseLineStroke)
+                        }
 
-                        // 3. Nodos arrastrables.
+                        // 3. Nodos arrastrables codificados por región.
                         for (index in bands.indices) {
                             val band = bands[index]
                             val active = band.id == draggedBandId
+                            val nodeColor = if (state.bypass) colors.warning else colors.bandAccent(band.frequencyHz)
                             val node = Offset(
                                 x = xFor(band.frequencyHz, plotWidth),
                                 y = yFor(snapshot.gainAt(band.frequencyHz), plotHeight, centerY)
                             )
                             drawCircle(
-                                color = if (active) colors.onAccent else colors.background,
+                                color = if (active) nodeColor else colors.surfaceSunken,
                                 radius = if (active) 7.dp.toPx() else 4.dp.toPx(),
                                 center = node
                             )
                             drawCircle(
-                                color = accent,
-                                radius = if (active) 5.dp.toPx() else 2.5.dp.toPx(),
+                                color = if (active) colors.onAccent else nodeColor,
+                                radius = if (active) 4.dp.toPx() else 2.5.dp.toPx(),
                                 center = node
                             )
                         }
@@ -1530,11 +1539,8 @@ fun AuraSwitch(
         label = "switchThumb"
     )
 
-    // Pista con el acento a plenitud y pulgar con el color legible calculado
-    // desde el contraste (blanco o negro según la paleta). Nada de pulgar
-    // oscuro sobre cian: funciona igual con las 30 paletas.
     val trackColor by animateColorAsState(
-        targetValue = if (checked) accent else colors.surfaceElevated,
+        targetValue = if (checked) accent else colors.surfaceSunken,
         animationSpec = tween(durationMillis = 180),
         label = "switchBg"
     )
@@ -1546,22 +1552,19 @@ fun AuraSwitch(
         colors.textPrimary
     }
 
-    // En el diseño de referencia, los toggles son cóncavos/hundidos (como pistas).
-    val interactionModifier = Modifier.neumorphicConcave(
-        radius = trackHeight / 2,
-        shadowColor = colors.neumorphicCavity,
-        highlightColor = colors.neumorphicHighlight,
-        elevation = 3.dp
-    )
-
     val stateLabel = stringResource(if (checked) R.string.aura_on else R.string.aura_off)
 
     Box(
         modifier = modifier
             .width(trackWidth)
             .height(trackHeight)
-            .then(interactionModifier)
+            .clip(RoundedCornerShape(999.dp))
             .background(trackColor, RoundedCornerShape(999.dp))
+            .border(
+                width = 1.dp,
+                color = if (checked) accent else colors.outline.copy(alpha = 0.6f),
+                shape = RoundedCornerShape(999.dp)
+            )
             .semantics {
                 role = Role.Switch
                 stateDescription = stateLabel
