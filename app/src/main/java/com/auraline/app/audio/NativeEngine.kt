@@ -6,7 +6,8 @@ data class NativeTelemetry(
     val peakL: Float = 0f,
     val peakR: Float = 0f,
     val clippingCount: Int = 0,
-    val processedBlocks: Long = 0L
+    val processedBlocks: Long = 0L,
+    val compressorGainReductionDb: Float = 0f
 )
 
 object NativeEngine {
@@ -52,7 +53,7 @@ object NativeEngine {
     external fun writeInputPcm(samples: FloatArray, offset: Int, length: Int): Int
     external fun getTelemetry(outTelemetry: FloatArray)
 
-    private val telemetryBuffer = FloatArray(6)
+    private val telemetryBuffer = FloatArray(7)
 
     fun readTelemetry(): NativeTelemetry {
         if (!isLoaded) return NativeTelemetry()
@@ -64,7 +65,8 @@ object NativeEngine {
                 peakL = telemetryBuffer[2],
                 peakR = telemetryBuffer[3],
                 clippingCount = telemetryBuffer[4].toInt(),
-                processedBlocks = telemetryBuffer[5].toLong()
+                processedBlocks = telemetryBuffer[5].toLong(),
+                compressorGainReductionDb = telemetryBuffer[6]
             )
         } catch (t: Throwable) {
             return NativeTelemetry()
