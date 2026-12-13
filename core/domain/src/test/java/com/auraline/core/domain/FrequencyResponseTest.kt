@@ -34,16 +34,17 @@ class FrequencyResponseTest {
     }
 
     @Test
-    fun preampAndAutoHeadroomShiftTheWholeCurve() {
+    fun preampShiftsTheWholeCurveAndHeadroomIsOnlyInformative() {
         val boosted = bands.mapIndexed { index, band ->
             if (index == 10) band.copy(gainDb = 12f) else band
         }
         val state = EqualizerState(bands = boosted, preampDb = 6f, autoPreamp = true)
 
         val snapshot = FrequencyResponse.snapshot(state, boosted, 48_000, false)
-        // The global compensation is capped at 6 dB so the limiter can handle remaining peaks.
+        // El headroom se sigue calculando como referencia, pero ya no se resta:
+        // el nivel global lo decide únicamente el Preamp manual.
         assertEquals(6f, AutoPreamp.calculateHeadroomDb(state), 0.01f)
-        assertEquals(0f, snapshot.flatDb, 0.01f)
+        assertEquals(6f, snapshot.flatDb, 0.01f)
         assertEquals(
             snapshot.flatDb + snapshot.gainsDb[10],
             snapshot.gainAt(bands[10].frequencyHz),
@@ -188,7 +189,7 @@ class FrequencyResponseTest {
     }
 
     @Test
-    fun nativeTonePeakAndProfileHeadroomAreCountedOnce() {
+    fun nativeTonePeakIsCountedAndProfileHeadroomDoesNotAttenuateOutput() {
         val state = EqualizerState(
             bands = bands,
             tone = ToneControls(bassDb = 12f),
@@ -218,7 +219,9 @@ class FrequencyResponseTest {
         )
 
         assertEquals(12f, peak, 0.1f)
-        assertEquals(-8f, flatGain, 0.2f)
+        // Sin Preamp manual no hay atenuación global, aunque el perfil sume margen
+        // de headroom informativo: el limitador es quien protege la salida.
+        assertEquals(0f, flatGain, 0.2f)
     }
 
     @Test
@@ -287,7 +290,7 @@ class FrequencyResponseTest {
     }
 
     @Test
-    fun positiveAndNegativeBandsUseOnlyThePositivePeakForHeadroom() {
+    fun positiveAndNegativeBandsKeepOnlyTheManualPreampAsGlobalGain() {
         val mixedBands = bands.mapIndexed { index, band ->
             when (index) {
                 5 -> band.copy(gainDb = 8f)
@@ -309,8 +312,9 @@ class FrequencyResponseTest {
         )
         val snapshot = FrequencyResponse.snapshot(state, mixedBands, 48_000, false)
 
-        // +8 dB peak -> 8 - 6 + 0.5 = 2.5 dB headroom; the -10 dB band does not cancel it.
-        assertEquals(-8.5f, snapshot.flatDb, 0.01f)
+        // El realce de +8 dB no se compensa bajando todo el espectro: la ganancia
+        // global es solo el Preamp manual (-6 dB).
+        assertEquals(-6f, snapshot.flatDb, 0.01f)
         assertTrue(snapshot.gainAt(mixedBands[5].frequencyHz) > snapshot.flatDb)
         assertTrue(snapshot.gainAt(mixedBands[17].frequencyHz) < snapshot.flatDb)
     }
@@ -463,7 +467,7 @@ class FrequencyResponseTest {
         )
         val snapshot = FrequencyResponse.snapshot(state, bands, 48_000, false)
 
-        assertTrue(snapshot.gainAt(50f) < -4f)
+        assertTrue(snapshot.gainAt(100f) < -4f)
         assertTrue(kotlin.math.abs(snapshot.gainAt(2_000f)) < 1f)
     }
 
@@ -564,7 +568,7 @@ class FrequencyResponseTest {
         val snapshot = FrequencyResponse.snapshot(state, bands, 48_000, false)
 
         assertTrue(snapshot.gainsDb.any { it < -4f })
-        assertTrue(snapshot.gainAt(50f) < -4f)
+        assertTrue(snapshot.gainAt(100f) < -4f)
     }
 
     @Test
@@ -621,5 +625,80 @@ class FrequencyResponseTest {
 
         assertEquals(expected, FrequencyResponse.curveGainDb(state, 80f, 48_000f), 0.05f)
         assertEquals(expected, FrequencyResponse.preEqBandGainDb(state, 0f, 80f, eqActive = true), 0.05f)
+    }
+
+    @Test
+    fun auxiliaryShelvesRemainActiveWhenGraphicEqModuleIsDisabled() {
+        val state = EqualizerState(
+            bands = bands,
+            filters = EqFilters(
+                hpfEnabled = false,
+                lpfEnabled = false,
+                lowShelfEnabled = true,
+                lowShelfGainDb = 6f,
+                highShelfEnabled = true,
+                highShelfGainDb = -4f
+            ),
+            modules = ModuleState(equalizer = false),
+            tone = ToneControls(bands = emptyList(), subDb = 0f, bassDb = 0f, midDb = 0f, trebleDb = 0f)
+        )
+        val snapshot = FrequencyResponse.snapshot(state, bands, 48_000, false)
+
+        assertTrue(snapshot.gainAt(40f) > 4f)
+        assertTrue(snapshot.gainAt(16_000f) < -2f)
+    }
+
+    @Test
+    fun safetyLimiterIsDeterministicWithAutoProtection() {
+        val flat = EqualizerState(bands = bands, preampDb = 0f, autoPreamp = false)
+
+        // Sin Auto-Protección el limitador de seguridad no se arma, aunque haya realce.
+        assertTrue(!FrequencyResponse.safetyLimiterRequired(flat, peakBoostDb = 0f))
+        assertTrue(!FrequencyResponse.safetyLimiterRequired(flat.copy(preampDb = 6f), 0f))
+        assertTrue(!FrequencyResponse.safetyLimiterRequired(flat, peakBoostDb = 6f))
+        // Con Auto-Protección se arma siempre: también con curva plana y Preamp a 0.
+        assertTrue(FrequencyResponse.safetyLimiterRequired(flat.copy(autoPreamp = true), 0f))
+        assertTrue(
+            FrequencyResponse.safetyLimiterRequired(
+                flat.copy(autoPreamp = true, preampDb = 6f),
+                peakBoostDb = 0f
+            )
+        )
+        assertTrue(
+            FrequencyResponse.safetyLimiterRequired(
+                flat.copy(autoPreamp = true),
+                peakBoostDb = 6f
+            )
+        )
+        // El bypass A/B desarma la cadena completa, incluido el limitador.
+        assertTrue(
+            !FrequencyResponse.safetyLimiterRequired(
+                flat.copy(bypass = true, autoPreamp = true, preampDb = 6f),
+                peakBoostDb = 6f
+            )
+        )
+    }
+
+    @Test
+    fun quickToneFadersTargetSeparateFrequencyRegionsWithoutCouplingBassToSubBass() {
+        val subOnly = ToneControls(bands = emptyList(), subDb = 6f)
+        val bassOnly = ToneControls(bands = emptyList(), bassDb = 6f)
+        val midOnly = ToneControls(bands = emptyList(), midDb = 6f)
+        val trebleOnly = ToneControls(bands = emptyList(), trebleDb = 6f)
+        val midCenterHz = kotlin.math.sqrt(100f * 8_000f)
+
+        val subAtCenter = FrequencyResponse.parametricToneGainDb(subOnly, 30f)
+        val subAtBass = FrequencyResponse.parametricToneGainDb(subOnly, 100f)
+        val bassAtCenter = FrequencyResponse.parametricToneGainDb(bassOnly, 100f)
+        val bassAtSub = FrequencyResponse.parametricToneGainDb(bassOnly, 30f)
+        val midAtCenter = FrequencyResponse.parametricToneGainDb(midOnly, midCenterHz)
+        val midAtBass = FrequencyResponse.parametricToneGainDb(midOnly, 100f)
+        val trebleAtCenter = FrequencyResponse.parametricToneGainDb(trebleOnly, 16_000f)
+        val trebleAtMid = FrequencyResponse.parametricToneGainDb(trebleOnly, 1_000f)
+
+        assertTrue("Sub-bajo should target the sub region", subAtCenter > subAtBass + 2f)
+        assertTrue("Graves should not boost the sub region like a second shelf", bassAtCenter > bassAtSub + 3f)
+        assertTrue("Medios should target their center region", midAtCenter > midAtBass + 3f)
+        assertTrue("Agudos should target the high-frequency region", trebleAtCenter > trebleAtMid + 3f)
     }
 }
