@@ -15,7 +15,7 @@ import com.auraline.core.domain.ToneParametricBand
 import com.auraline.core.domain.bandCenterHz
 import com.auraline.core.domain.eqBandQForFrequency
 import com.auraline.core.domain.generateEqualizerBands
-import com.auraline.core.domain.isOutputLimiterEnabled
+import com.auraline.core.domain.isLimiterEngaged
 import com.auraline.core.domain.requiresBluetoothHeadroom
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
@@ -49,6 +49,7 @@ data class DiagnosticTelemetry(
     val rmsR_dBFS: Float = -90f,
     val clippingCount: Int = 0,
     val processedBlocks: Long = 0L,
+    val compressorGainReductionDb: Float = 0f,
     val isBypass: Boolean = false,
     val generatorMode: GeneratorMode = GeneratorMode.OFF,
     val generatorLevel: Float = 0.35f,
@@ -73,6 +74,7 @@ object NativeEngineBridge {
     private var deviceCallback: AudioDeviceCallback? = null
     private val outputDeviceStatusBuffer = IntArray(3)
     private var lastOutputDeviceStatus: OboeOutputStatus? = null
+    private var lastLimiterRequest: String? = null
 
     fun initialize(context: Context) {
         if (configured) return
@@ -121,6 +123,7 @@ object NativeEngineBridge {
                         peakR_dBFS = toDb(raw.peakR),
                         clippingCount = raw.clippingCount,
                         processedBlocks = raw.processedBlocks,
+                        compressorGainReductionDb = raw.compressorGainReductionDb,
                         isNativeRunning = true,
                         sampleRateHz = activeSampleRate
                     )
@@ -137,7 +140,9 @@ object NativeEngineBridge {
         latestState = state
         if (!NativeEngine.isAvailable()) return
         if (!initialized) {
-            if (state.motorEnabled) ensureRunning() else return
+            // No iniciar Oboe aquí: en modo normal (DynamicsProcessing) no se necesita.
+            // La ruta nativa se inicia explícitamente (captura/generador).
+            return
         }
 
         try {
@@ -149,6 +154,9 @@ object NativeEngineBridge {
             val nativeGains = FloatArray(numBands) { index ->
                 if (eqEnabled && bands[index].enabled) bands[index].gainDb else 0f
             }
+            // Solo se sondea el pico real cuando la Auto-Protección está apagada: con ella
+            // encendida el limitador queda armado por definición y no hace falta recalcular
+            // una curva completa en cada evento de arrastre.
             val isBluetooth = outputRouteRequiresBluetoothHeadroom
             NativeEngine.setBluetoothRoute(isBluetooth)
             NativeEngine.setPreampGain(
@@ -214,14 +222,26 @@ object NativeEngineBridge {
                 bassMonoCutoffHz = 120f
             )
 
-            // Limiter
+            // Limiter: la Auto-Protección lo arma siempre; el limitador manual y la
+            // protección acústica del dispositivo siguen siendo causas independientes.
+            val limiterEnabled = state.isLimiterEngaged()
+            val limiterCeilingDb = if (isBluetooth) {
+                minOf(-1.5f, comp.limiterCeiling.coerceIn(-12f, 0f), state.outputLimiterCeilingDb)
+            } else {
+                minOf(comp.limiterCeiling.coerceIn(-12f, -0.2f), state.outputLimiterCeilingDb)
+            }
+            if (lastLimiterRequest != "$limiterEnabled:$limiterCeilingDb") {
+                lastLimiterRequest = "$limiterEnabled:$limiterCeilingDb"
+                Log.i(
+                    TAG,
+                    "Limitador nativo ${if (limiterEnabled) "ARMADO" else "LIBERADO"} " +
+                        "a ${"%.1f".format(limiterCeilingDb)} dBFS (autoProtección=${state.autoPreamp}, " +
+                        "manual=${state.modules.limiter})"
+                )
+            }
             NativeEngine.setLimiter(
-                enabled = state.isOutputLimiterEnabled(),
-                ceilingDb = if (isBluetooth) {
-                    minOf(-1.5f, comp.limiterCeiling.coerceIn(-12f, 0f), state.outputLimiterCeilingDb)
-                } else {
-                    minOf(comp.limiterCeiling.coerceIn(-12f, -0.2f), state.outputLimiterCeilingDb)
-                }
+                enabled = limiterEnabled,
+                ceilingDb = limiterCeilingDb
             )
 
             _telemetry.value = _telemetry.value.copy(isBypass = state.bypass)
@@ -239,18 +259,19 @@ object NativeEngineBridge {
     )
 
     private fun configureAuxBiquads(state: EqualizerState) {
-        val eqEnabled = !state.bypass && state.modules.equalizer
         val filters = state.filters
         val configs = ArrayList<AuxBiquadConfig>(16)
-        configs += AuxBiquadConfig(0, filters.hpfCutoffHz, 0f, 0.707f, eqEnabled && filters.hpfEnabled)
-        configs += AuxBiquadConfig(1, filters.lpfCutoffHz, 0f, 0.707f, eqEnabled && filters.lpfEnabled)
+        // HPF/LPF y estanterías son controles independientes: no dependen de que el
+        // módulo de 25 bandas esté encendido.
+        configs += AuxBiquadConfig(0, filters.hpfCutoffHz, 0f, 0.707f, !state.bypass && filters.hpfEnabled)
+        configs += AuxBiquadConfig(1, filters.lpfCutoffHz, 0f, 0.707f, !state.bypass && filters.lpfEnabled)
         configs += AuxBiquadConfig(
             2, filters.lowShelfHz, filters.lowShelfGainDb, 0.707f,
-            eqEnabled && filters.lowShelfEnabled && kotlin.math.abs(filters.lowShelfGainDb) >= 0.05f
+            !state.bypass && filters.lowShelfEnabled && kotlin.math.abs(filters.lowShelfGainDb) >= 0.05f
         )
         configs += AuxBiquadConfig(
             3, filters.highShelfHz, filters.highShelfGainDb, 0.707f,
-            eqEnabled && filters.highShelfEnabled && kotlin.math.abs(filters.highShelfGainDb) >= 0.05f
+            !state.bypass && filters.highShelfEnabled && kotlin.math.abs(filters.highShelfGainDb) >= 0.05f
         )
 
         val tone = state.tone
