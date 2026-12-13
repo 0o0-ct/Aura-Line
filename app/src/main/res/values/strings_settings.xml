@@ -2,8 +2,16 @@
     <!-- Ajustes: identidad visual -->
     <string name="st_visual_identity">IDENTIDAD VISUAL</string>
     <string name="st_palette_curated">Selección curada</string>
-    <string name="st_palette_explore">Explorar 30 paletas</string>
-    <string name="st_palette_desc">Elige una atmósfera para toda la experiencia. Puedes previsualizarla antes de aplicarla.</string>
+    <string name="st_palette_explore">Explorar 10 paletas</string>
+    <string name="st_palette_desc">Elige una atmósfera de 4 acentos para toda la experiencia. Puedes previsualizarla antes de aplicarla.</string>
+    <string name="st_glass_title">Cristal líquido</string>
+    <string name="st_glass_mate">Mate</string>
+    <string name="st_glass_liquid">Líquido</string>
+    <string name="st_glass_desc">Controla el desenfoque, brillo y transparencia de las capas flotantes.</string>
+    <string name="st_backdrop_title">Fondo reactivo</string>
+    <string name="st_backdrop_desc">Iluminación ambiental sincronizada con el espectro en tiempo real</string>
+    <string name="st_tour_repeat">Repetir recorrido inicial</string>
+    <string name="st_tour_repeat_desc">Vuelve a mostrar la guía de 3 pasos sobre el diseño y controles</string>
 
     <!-- Ajustes: resolución de bandas -->
     <string name="st_eq_title">Ecualizador</string>
