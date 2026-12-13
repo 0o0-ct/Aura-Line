@@ -1,7 +1,11 @@
 package com.auraline.core.domain
 
 /**
- * Acceso compartido al mismo cálculo de headroom utilizado por el motor y la respuesta gráfica.
+ * Cálculo informativo del headroom que necesitaría la curva.
+ *
+ * El motor ya NO resta este valor de la ganancia global: hacerlo atenuaba todo el
+ * espectro al subir un fader y era la causa de que el audio se escuchara más bajo
+ * y opaco. La protección contra saturación la aplica el limitador de picos.
  */
 object AutoPreamp {
 
