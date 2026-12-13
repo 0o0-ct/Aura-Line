@@ -143,6 +143,14 @@ impl Compressor {
         *r = *r * self.current_gain * makeup_lin;
     }
 
+    /// Positive gain reduction in dB currently applied by the compressor.
+    pub fn gain_reduction_db(&self) -> f32 {
+        if !self.enabled.load(Ordering::Relaxed) {
+            return 0.0;
+        }
+        (-20.0 * self.current_gain.clamp(1e-4, 1.0).log10()).max(0.0)
+    }
+
     /// Reset compressor state (e.g., on pause/resume)
     pub fn reset(&mut self) {
         self.rms_envelope = 0.0;
