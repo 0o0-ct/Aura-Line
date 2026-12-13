@@ -28,3 +28,6 @@ gradle/dist/
 
 # Parches locales
 *.patch
+build_err.txt
+session-*.md
+auto-upload.log
