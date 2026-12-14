@@ -246,7 +246,12 @@ impl AuraLineCoreEngine {
 
         let rms_l = (sum_sq_l / (num_frames as f32)).sqrt();
         let rms_r = (sum_sq_r / (num_frames as f32)).sqrt();
+        let comp_gr_db = if bypass {
+            0.0
+        } else {
+            self.dynamics.compressor.gain_reduction_db()
+        };
 
-        self.telemetry.update(rms_l, rms_r, peak_l, peak_r, clipped);
+        self.telemetry.update(rms_l, rms_r, peak_l, peak_r, clipped, comp_gr_db);
     }
 }
