@@ -31,3 +31,6 @@ gradle/dist/
 build_err.txt
 session-*.md
 auto-upload.log
+
+auto-upload.log.old
+.auto-upload.lock
